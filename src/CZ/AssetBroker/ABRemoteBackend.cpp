@@ -12,6 +12,7 @@
 #include <sys/un.h>
 #include <poll.h>
 #include <cstring>
+#include <unistd.h>
 
 using namespace CZ;
 
