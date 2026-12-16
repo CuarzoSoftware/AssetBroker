@@ -2,7 +2,7 @@ project(
     'cz-asset-broker',
     'c','cpp',
     version : run_command('cat', files('./VERSION'), check : false).stdout().strip(),
-    meson_version: '>= 0.60.0',
+    meson_version: '>= 0.61.0',
     default_options: [
         'warning_level=2',
         'buildtype=release',
@@ -83,7 +83,8 @@ pkg.generate(
 if get_option('build_service')
     subdir('src/cz-asset-broker')
 
-    # systemd user units: the service is started on the first connection
+    # systemd user units: the service is started on the first connection. The socket listens from the
+    # start of the user's systemd (sockets.target.wants), nothing to enable
     unit_dir = get_option('systemd_user_unit_dir')
 
     if unit_dir == ''
@@ -101,6 +102,10 @@ if get_option('build_service')
             install_dir : unit_dir)
 
         install_data('data/cz-asset-broker.socket', install_dir : unit_dir)
+
+        install_symlink('cz-asset-broker.socket',
+            pointing_to : '../cz-asset-broker.socket',
+            install_dir : join_paths(unit_dir, 'sockets.target.wants'))
     endif
 endif
 

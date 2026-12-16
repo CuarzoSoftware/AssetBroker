@@ -59,12 +59,14 @@ In remote mode icons are looked up by the service, so the app doesn't load icon 
 
 `cz-asset-broker` runs in the user session and listens on `$XDG_RUNTIME_DIR/cz-asset-broker` (a `SOCK_SEQPACKET` Unix socket only the user can connect to). It uses every GPU's render node (no DRM master needed). See `ABProtocol.h` for the protocol.
 
-It's started on demand by systemd (socket activation). The units are installed to `<prefix>/lib/systemd/user` (meson option `systemd_user_unit_dir`, `no` to skip). Enable the socket once:
+It's started on demand by systemd (socket activation). The units are installed to `<prefix>/lib/systemd/user` (meson option `systemd_user_unit_dir`, `no` to skip). There's nothing to enable: the socket listens from the next boot. To use it right after installing it:
 
 ```
 $ systemctl --user daemon-reload
-$ systemctl --user enable --now cz-asset-broker.socket
+$ systemctl --user start cz-asset-broker.socket
 ```
+
+`systemctl --user mask --now cz-asset-broker.socket` turns it off. With a prefix other than `/usr` or `/usr/local`, systemd may not find the units.
 
 The first app that connects starts the service. It can also be run by hand (without systemd), in which case it creates the socket itself.
 

@@ -1,3 +1,4 @@
+# Started with the user's systemd: installed in sockets.target.wants (see meson.build)
 [Unit]
 Description=Cuarzo asset broker socket
 Documentation=https://github.com/CuarzoSoftware/AssetBroker
@@ -5,6 +6,3 @@ Documentation=https://github.com/CuarzoSoftware/AssetBroker
 [Socket]
 ListenSequentialPacket=%t/cz-asset-broker
 SocketMode=0600
-
-[Install]
-WantedBy=sockets.target
