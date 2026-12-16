@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace CZ { class XDGKit; }
 
@@ -122,6 +123,38 @@ public:
                                   const ABShadow *shadow = nullptr) noexcept;
 
     /**
+     * @name Images at other sizes
+     *
+     * Apps usually look an icon up once and pass the image around, but draw it at several sizes:
+     * the ABCore remembers where each image it gave comes from, so it can be drawn again, sharp, at
+     * any of them.
+     */
+    ///@{
+
+    /**
+     * @brief @p image (from icon() or image()) again, fitted in a square of @p pixels.
+     *
+     * Rendered from the same file, whatever the size: other sizes of a theme may be different
+     * artwork (e.g. padded for panels).
+     *
+     * @return @p image itself if it isn't from here (e.g. a thumbnail) or it can't be loaded again.
+     */
+    std::shared_ptr<RImage> sized(const std::shared_ptr<RImage> &image, Int32 pixels) noexcept;
+
+    /// For AKImageFrame::setImageProvider(): @p image at the size it's drawn at, see sized() (nullptr for nullptr).
+    static ImageProvider SizedProvider(std::shared_ptr<RImage> image) noexcept;
+
+    /**
+     * @brief @p image, fitted in a square of @p pixels minus the padding of @p shadow, over it.
+     *
+     * Images from here are drawn again from their file, see sized(). Others (e.g. thumbnails) are
+     * drawn in this process and kept while they're alive, for each size and shadow.
+     */
+    std::shared_ptr<RImage> shadowed(const std::shared_ptr<RImage> &image, Int32 pixels, const ABShadow &shadow) noexcept;
+
+    ///@}
+
+    /**
      * @brief The XDGKit used for local icon lookups (created on first use if none was set).
      *
      * Not used while remote() (the service looks icons up).
@@ -154,6 +187,27 @@ private:
     std::shared_ptr<RImage> cached(const std::string &key) noexcept;
     std::shared_ptr<RImage> store(const std::string &key, std::shared_ptr<RImage> image, std::shared_ptr<void> keepAlive) noexcept;
     std::shared_ptr<RImage> handOut(const std::string &key, Entry &entry) noexcept;
+
+    // Where an image comes from (to load it at other sizes)
+    struct Source
+    {
+        ABIconKey icon;             // An icon looked up
+        std::filesystem::path path; // Otherwise, the file
+        RDevice *device { nullptr };
+    };
+
+    // An image from elsewhere over its shadow
+    struct Shadowed
+    {
+        std::weak_ptr<RImage> source;
+        Int32 pixels { 0 };
+        ABShadow shadow;
+        std::shared_ptr<RImage> image;
+    };
+
+    std::shared_ptr<RImage> findIcon(const ABIconKey &key, SkISize box, RDevice *device, const ABShadow *shadow) noexcept;
+    std::shared_ptr<RImage> load(const Source &source, SkISize box, const ABShadow *shadow) noexcept;
+    const Source *sourceOf(const RImage *image) const noexcept;
     void onReleased(const std::string &key) noexcept;
     void prune() noexcept;
 
@@ -163,6 +217,8 @@ private:
     UInt64 m_lastConnectAttempt {};
     std::shared_ptr<XDGKit> m_xdgKit;
     std::unordered_map<std::string, Entry> m_images;
+    std::unordered_map<const RImage*, Source> m_sources; // Of the images in m_images
+    std::vector<Shadowed> m_shadowed;
     std::unique_ptr<CZTimer> m_pruneTimer;
     UInt32 m_gracePeriodMs;
 };

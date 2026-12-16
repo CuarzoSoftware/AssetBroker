@@ -166,7 +166,6 @@ int main(int argc, char **argv)
         {
             { ABGenerators::AKRRect9Patch,           { 8, 8, 8, 8, 2, 0xFFFFFFFF, 1, 0x20000000 }, {} },
             { ABGenerators::AKCircleQuadrant,        { 12, 2 }, {} },
-            { ABGenerators::AKTextFieldRoundH3Patch, { 9, 24, 2 }, {} },
             { ABGenerators::AKTextCaretV3Patch,      { 2, 3, 2 }, {} },
             { ABGenerators::AKRoundLine3Patch,       { 1, 7, 2 }, {} },
             { ABGenerators::AKScrollRail3Patch,      { 1, 2, 0x10000000, 0x30000000 }, {} },

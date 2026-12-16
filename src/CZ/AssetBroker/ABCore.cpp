@@ -5,6 +5,12 @@
 #include <CZ/AssetBroker/ABLog.h>
 #include <CZ/Ream/RCore.h>
 #include <CZ/Ream/RDevice.h>
+#include <CZ/Ream/RImage.h>
+#include <CZ/Ream/RPass.h>
+#include <CZ/Ream/RSurface.h>
+#include <CZ/skia/core/SkCanvas.h>
+#include <CZ/skia/core/SkImage.h>
+#include <CZ/skia/effects/SkImageFilters.h>
 #include <CZ/Core/CZCore.h>
 #include <CZ/XDG/XDGKit.h>
 #include <format>
@@ -123,6 +129,16 @@ bool ABCore::shouldFallBack() const noexcept
 }
 
 std::shared_ptr<RImage> ABCore::icon(const ABIconKey &key, SkISize box, RDevice *device, const ABShadow *shadow) noexcept
+{
+    auto image { findIcon(key, box, device, shadow) };
+
+    if (image)
+        m_sources.try_emplace(image.get(), key, std::filesystem::path(), device);
+
+    return image;
+}
+
+std::shared_ptr<RImage> ABCore::findIcon(const ABIconKey &key, SkISize box, RDevice *device, const ABShadow *shadow) noexcept
 {
     auto ream { RCore::Get() };
 
@@ -282,7 +298,100 @@ std::shared_ptr<RImage> ABCore::image(const std::filesystem::path &path, SkISize
     else if (m_mode != ABMode::Remote)
         result = m_local->load(canonical, box, device, shadow);
 
-    return result.image ? store(key, std::move(result.image), std::move(result.keepAlive)) : nullptr;
+    if (!result.image)
+        return {};
+
+    auto image { store(key, std::move(result.image), std::move(result.keepAlive)) };
+    m_sources.try_emplace(image.get(), ABIconKey {}, canonical, device);
+    return image;
+}
+
+/* ---------------------------------- Images at other sizes ---------------------------------- */
+
+const ABCore::Source *ABCore::sourceOf(const RImage *image) const noexcept
+{
+    const auto it { m_sources.find(image) };
+    return it == m_sources.end() ? nullptr : &it->second;
+}
+
+std::shared_ptr<RImage> ABCore::load(const Source &source, SkISize box, const ABShadow *shadow) noexcept
+{
+    const Source from { source }; // A copy: loading changes the map it's in
+    return from.path.empty() ? icon(from.icon, box, from.device, shadow) : image(from.path, box, from.device, shadow);
+}
+
+std::shared_ptr<RImage> ABCore::sized(const std::shared_ptr<RImage> &image, Int32 pixels) noexcept
+{
+    const Source *source { image ? sourceOf(image.get()) : nullptr };
+
+    if (!source)
+        return image;
+
+    pixels = std::max(1, pixels);
+    auto again { load(*source, { pixels, pixels }, nullptr) };
+    return again ? again : image;
+}
+
+ABCore::ImageProvider ABCore::SizedProvider(std::shared_ptr<RImage> image) noexcept
+{
+    if (!image)
+        return nullptr;
+
+    // The pixels are physical: the same artwork whatever the scale is
+    return [image](Int32 pixelSize, Int32) {
+        auto core { ABCore::Get() };
+        return core ? core->sized(image, pixelSize) : image;
+    };
+}
+
+std::shared_ptr<RImage> ABCore::shadowed(const std::shared_ptr<RImage> &image, Int32 pixels, const ABShadow &shadow) noexcept
+{
+    if (!image)
+        return {};
+
+    pixels = std::max(1, pixels);
+
+    if (const Source *source { sourceOf(image.get()) })
+        if (auto again { load(*source, { pixels, pixels }, &shadow) })
+            return again;
+
+    std::erase_if(m_shadowed, [](const Shadowed &s){ return s.source.expired(); });
+
+    for (const Shadowed &s : m_shadowed)
+        if (s.pixels == pixels && s.shadow == shadow && s.source.lock() == image)
+            return s.image;
+
+    const Int32 size { std::max(1, pixels - 2 * shadow.padding) };
+    auto skImage { image->skImage() };
+    auto surface { skImage ? RSurface::Make(SkISize::Make(pixels, pixels), 1, true) : nullptr };
+
+    if (!surface)
+        return image;
+
+    {
+        auto pass { surface->beginPass(RPassCap_SkCanvas) };
+
+        if (!pass)
+            return image;
+
+        SkCanvas *c { pass->getCanvas() };
+        c->clear(SK_ColorTRANSPARENT);
+
+        // Fitted and centered in what the shadow leaves
+        const SkScalar scale { std::min(SkScalar(size) / skImage->width(), SkScalar(size) / skImage->height()) };
+        const SkScalar w { skImage->width() * scale }, h { skImage->height() * scale };
+        const SkRect dst { SkRect::MakeXYWH(shadow.padding + (size - w) * 0.5f, shadow.padding + (size - h) * 0.5f, w, h) };
+
+        // Scaled with a cubic filter, unless it already has the right size (it would blur it)
+        const SkSamplingOptions sampling { scale == 1.f ? SkSamplingOptions(SkFilterMode::kLinear) : SkSamplingOptions(SkCubicResampler::Mitchell()) };
+        const SkScalar sigma { shadow.radius * size / 3.f };
+        SkPaint paint;
+        paint.setAntiAlias(true);
+        paint.setImageFilter(SkImageFilters::DropShadow(shadow.offsetX * size, shadow.offsetY * size, sigma, sigma, shadow.color, nullptr));
+        c->drawImageRect(skImage, SkRect::MakeIWH(skImage->width(), skImage->height()), dst, sampling, &paint, SkCanvas::kFast_SrcRectConstraint);
+    }
+
+    return m_shadowed.emplace_back(image, pixels, shadow, surface->image()).image;
 }
 
 std::shared_ptr<XDGKit> ABCore::xdgKit() noexcept
@@ -309,6 +418,10 @@ std::shared_ptr<RImage> ABCore::cached(const std::string &key) noexcept
 std::shared_ptr<RImage> ABCore::store(const std::string &key, std::shared_ptr<RImage> image, std::shared_ptr<void> keepAlive) noexcept
 {
     Entry &entry { m_images[key] };
+
+    if (entry.backing && entry.backing != image)
+        m_sources.erase(entry.backing.get());
+
     entry.backing = std::move(image);
     entry.keepAlive = std::move(keepAlive);
     return handOut(key, entry);
@@ -339,6 +452,7 @@ void ABCore::onReleased(const std::string &key) noexcept
 
     if (m_gracePeriodMs == 0)
     {
+        m_sources.erase(it->second.backing.get());
         m_images.erase(it);
         return;
     }
@@ -368,6 +482,7 @@ void ABCore::prune() noexcept
 
         if (expiration <= now)
         {
+            m_sources.erase(entry.backing.get());
             it = m_images.erase(it);
             continue;
         }

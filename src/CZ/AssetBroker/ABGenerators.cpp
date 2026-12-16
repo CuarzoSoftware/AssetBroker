@@ -144,51 +144,6 @@ static bool CircleQuadrant(const ABGenKey &key, SkColorType colorType, SkBitmap 
     return true;
 }
 
-static bool TextFieldRoundH3Patch(const ABGenKey &key, SkColorType colorType, SkBitmap &out)
-{
-    if (!Ints(key, 3))
-        return false;
-
-    const Int64 width { key.ints[0] }, height { key.ints[1] };
-    const Int32 scale { Scale(key.ints[2]) };
-
-    if (!Alloc(out, width * scale, height * scale, colorType))
-        return false;
-
-    SkCanvas c { out };
-    c.clear(SK_ColorTRANSPARENT);
-    c.scale(scale, scale);
-
-    SkPaint paint;
-    const float borderRadius { 5.f };
-    SkRect roundRect { SkRect::MakeWH(width * 2, height) };
-
-    // Shadow
-    paint.setAntiAlias(true);
-    roundRect.inset(2.5f, 2.5f);
-    roundRect.offset(0.f, 0.5f);
-    paint.setBlendMode(SkBlendMode::kSrc);
-    paint.setColor(SkColorSetARGB(82, 0, 0, 0));
-    paint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 1.f));
-    c.drawRoundRect(roundRect, borderRadius, borderRadius, paint);
-    paint.setMaskFilter(nullptr);
-    roundRect.offset(0.f, -0.5f);
-
-    // Border
-    paint.setBlendMode(SkBlendMode::kSrcOver);
-    paint.setStroke(true);
-    paint.setStrokeWidth(1.f);
-    paint.setColor(SkColorSetARGB(9, 0, 0, 0));
-    c.drawRoundRect(roundRect, borderRadius, borderRadius, paint);
-
-    // Fill
-    paint.setBlendMode(SkBlendMode::kSrc);
-    paint.setStroke(false);
-    paint.setColor(SK_ColorWHITE);
-    c.drawRoundRect(roundRect, borderRadius, borderRadius, paint);
-    return true;
-}
-
 static bool TextCaretV3Patch(const ABGenKey &key, SkColorType colorType, SkBitmap &out)
 {
     if (!Ints(key, 3))
@@ -394,7 +349,6 @@ ABGenerators::Func ABGenerators::Find(std::string_view name) noexcept
     {
         { AKRRect9Patch,           RRect9Patch },
         { AKCircleQuadrant,        CircleQuadrant },
-        { AKTextFieldRoundH3Patch, TextFieldRoundH3Patch },
         { AKTextCaretV3Patch,      TextCaretV3Patch },
         { AKRoundLine3Patch,       RoundLine3Patch },
         { AKScrollRail3Patch,      ScrollRail3Patch },

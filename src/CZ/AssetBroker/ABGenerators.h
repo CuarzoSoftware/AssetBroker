@@ -46,9 +46,6 @@ namespace CZ::ABGenerators
     /// White-filled first quadrant of a circle. ints: radius, scale.
     inline constexpr const char *AKCircleQuadrant       { "ak.circlequadrant@1" };
 
-    /// AKTextField's horizontal 3-patch. ints: width, height, scale.
-    inline constexpr const char *AKTextFieldRoundH3Patch { "ak.textfieldroundh3patch@1" };
-
     /// AKTextCaret's vertical 3-patch. ints: width, height, scale.
     inline constexpr const char *AKTextCaretV3Patch     { "ak.textcaretv3patch@1" };
 
