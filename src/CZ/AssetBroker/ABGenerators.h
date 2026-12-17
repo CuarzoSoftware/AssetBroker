@@ -58,6 +58,26 @@ namespace CZ::ABGenerators
     /// AKEdgeShadow's gradient. ints: radius, scale.
     inline constexpr const char *AKEdgeShadow           { "ak.edgeshadow@1" };
 
+    /**
+     * @brief A window's shadow and hairline border, with its inside transparent (see
+     *        AKTheme::MakeWindowShadow()).
+     *
+     * ints: window width, height, scale, blur radius, offset x, offset y, corner radii (TL, TR, BR,
+     * BL), dark (0/1), highlight (0/1). The image is the window plus the shadow's margins.
+     */
+    inline constexpr const char *AKWindowShadow         { "ak.windowshadow@1" };
+
+    /// The mask (DstIn) that rounds a window's corner: a quarter disk. ints: radius, scale, left (0/1), top (0/1).
+    inline constexpr const char *AKWindowCornerMask     { "ak.windowcornermask@1" };
+
+    /**
+     * @brief A picture file (e.g. a wallpaper) decoded at the size it's shown at (see ABCore::picture()).
+     *
+     * ints: area width, height (pixels), ABPicture::Fit, the file's mtime (ns) and size. strings: its
+     * path. Cover is not cropped: the image covers the area, its owner crops it.
+     */
+    inline constexpr const char *Picture                { "picture@1" };
+
     /// A white glyph stretched to a size x size square (icon fonts). strings: font family, UTF-8 text. ints: size (pixels).
     inline constexpr const char *Glyph                  { "glyph@1" };
 };

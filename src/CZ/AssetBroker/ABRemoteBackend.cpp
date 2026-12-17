@@ -124,6 +124,19 @@ bool ABRemoteBackend::handshake() noexcept
     return true;
 }
 
+bool ABRemoteBackend::stats(ABProtocol::StatsReply &out) noexcept
+{
+    const ABProtocol::Stats request {};
+
+    if (!connected() || !ABProtocol::Send(fd(), &request, sizeof(request)))
+        return false;
+
+    std::vector<CZSpFd> fds;
+
+    // Services without Stats disconnect instead (waitReply() fails then)
+    return waitReply(&out, sizeof(out), fds) && out.op == ABProtocol::Op::StatsReply;
+}
+
 bool ABRemoteBackend::waitReply(void *data, size_t size, std::vector<CZSpFd> &fds) noexcept
 {
     static const int timeoutMs { static_cast<int>(ABUtils::EnvInt("CZ_ASSET_BROKER_TIMEOUT_MS", 2000)) };

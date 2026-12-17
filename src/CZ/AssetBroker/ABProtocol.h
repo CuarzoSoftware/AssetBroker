@@ -30,6 +30,9 @@
  *                                  plus a sync_file (write fence) if hasFence. Each successful
  *                                  LoadReply adds a reference to assetId for this client.
  * - Release    (client → server): drops one reference per id. Followed by the ids.
+ * - Stats      (client → server): how much memory sharing saves (see ABCore::QueryStats()).
+ * - StatsReply (server → client): the answer to Stats. Services that don't know Stats (older ones)
+ *                                  disconnect the client instead.
  *
  * All the references of a client are dropped when it disconnects.
  *
@@ -51,7 +54,9 @@ namespace CZ::ABProtocol
         LoadReply,
         Release,
         LoadIcon,
-        Generate
+        Generate,
+        Stats,
+        StatsReply
     };
 
     enum class Status : Int32
@@ -143,6 +148,21 @@ namespace CZ::ABProtocol
         UInt32 stride[4] {};
         Int32 hasFence {};
         Int32 padding {};
+    };
+
+    struct Stats
+    {
+        Op op { Op::Stats };
+        UInt32 padding {};
+    };
+
+    struct StatsReply
+    {
+        Op op { Op::StatsReply };
+        UInt32 clients {};      ///< Processes connected (but the one asking)
+        UInt64 assets {};       ///< Held by the service (also the released ones kept for a while)
+        UInt64 usedBytes {};    ///< Their pixels (4 bytes each)
+        UInt64 unsharedBytes {};///< Their pixels times the processes holding each: each app its own copy
     };
 
     struct Release

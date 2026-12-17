@@ -45,6 +45,16 @@ auto shadowed { ab->icon(key, { 94, 94 }, nullptr, &shadow) };
 frame.setImageProvider(CZ::ABCore::IconProvider(key, nullptr, shadow));
 ```
 
+### Pictures and generated assets
+
+Pictures such as the desktop's wallpaper are decoded for an area of the screen, so everything showing the same picture on the same screen (the desktop, the lock screen, Launchpad) gets the same image. With `Cover` the image covers the area without being cropped, and it's never decoded larger than the picture is. An edited file counts as a new picture.
+
+```cpp
+auto wallpaper { ab->picture("/path/to/wallpaper.jpg", { 3840, 2400 }, CZ::ABPicture::Fit::Cover) };
+```
+
+Kay's theme assets are drawn by built-in generators (`ABGenerators`, with `ab->generate()`): the rounded rects, scroll bars, glyphs, and the windows' standard shadows and corner masks, so apps and Crystals share them.
+
 Images are shared: requesting the same icon, size and device again returns the same `RImage` while some copy is alive. When the last copy is destroyed the image is kept for a short grace period, then released.
 
 | Mode | Behavior |
@@ -71,6 +81,10 @@ $ systemctl --user start cz-asset-broker.socket
 The first app that connects starts the service. It can also be run by hand (without systemd), in which case it creates the socket itself.
 
 It keeps parsed SVGs while images rendered from them exist, counts each app's references, drops all of an app's references when it disconnects, and releases assets nobody uses after a grace period.
+
+Users can turn sharing off in Settings > Displays > Graphics (`ABCore::SetEnabled()`, stored in `$XDG_CONFIG_HOME/cz-asset-broker/asset-broker.conf`). Apps then draw their assets themselves (`ABMode::Auto` becomes `ABMode::Local`) and the service isn't started. Apps read it when they start, so logging out and back in applies it everywhere: the compositor records what the session started with (`ABCore::RecordSessionEnabled()`).
+
+`ABCore::QueryStats()` asks the service how much memory sharing saves, roughly: the pixels of every image it holds, against the same pixels times the number of apps holding each (what they'd use with a copy each).
 
 ## Environment variables
 

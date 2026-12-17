@@ -4,6 +4,7 @@
 #include <CZ/AssetBroker/ABIconKey.h>
 #include <CZ/AssetBroker/ABGenKey.h>
 #include <CZ/AssetBroker/ABShadow.h>
+#include <CZ/AssetBroker/ABPicture.h>
 #include <CZ/Core/CZTimer.h>
 #include <CZ/Ream/Ream.h>
 #include <CZ/skia/core/SkSize.h>
@@ -60,6 +61,46 @@ public:
 
     ~ABCore() noexcept;
 
+    /**
+     * @brief Whether apps share their assets through the service (Settings > Displays > Graphics).
+     *
+     * On by default. Stored in `$XDG_CONFIG_HOME/cz-asset-broker/asset-broker.conf` (`[AssetBroker]`
+     * `Enabled=false`). When off, GetOrMake() makes ABMode::Auto cores local: assets are drawn in
+     * each app and the service isn't started. Read when the core is made: logging out and back in
+     * applies it to every app (see SessionEnabled()).
+     */
+    static bool Enabled() noexcept;
+
+    /// Saves Enabled(). False if it couldn't be written.
+    static bool SetEnabled(bool enabled) noexcept;
+
+    /**
+     * @brief Records Enabled() as the session's (in `$XDG_RUNTIME_DIR`), called by the compositor
+     *        when the session starts, before any app runs.
+     */
+    static void RecordSessionEnabled() noexcept;
+
+    /// Enabled() when the session started (see RecordSessionEnabled()), nullopt if not recorded.
+    static std::optional<bool> SessionEnabled() noexcept;
+
+    /// What sharing saves (see QueryStats()).
+    struct Stats
+    {
+        UInt32 clients {};          ///< Apps (processes) connected to the service, but the one asking
+        UInt64 assets {};           ///< Images it holds
+        UInt64 usedBytes {};        ///< Their pixels: the memory used with the service
+        UInt64 unsharedBytes {};    ///< Their pixels times the apps holding each: without it
+    };
+
+    /**
+     * @brief Asks the service how much memory sharing saves, roughly (4 bytes per pixel).
+     *
+     * Through a connection of its own (it doesn't start the service if it isn't running: check
+     * Enabled() first, connecting starts it). Needs a CZCore, not an ABCore. nullopt if the service
+     * isn't running or can't answer (an older one).
+     */
+    static std::optional<Stats> QueryStats() noexcept;
+
     /// The mode it was created with.
     ABMode mode() const noexcept { return m_mode; }
 
@@ -80,10 +121,22 @@ public:
      * @param device DRM device the image is for. nullptr: Ream's main device.
      * @param shadow Draws the icon over a drop shadow (see ABShadow): the image is still @p box,
      *               the icon fitted in it minus the shadow's padding. nullptr: no shadow.
+     * @param roundSize Rounds the size up to a standard one (see RoundIconPixels()) so apps asking
+     *               for close sizes share one image: @p box is scaled until its largest side is
+     *               one, and key.size and the shadow's padding with it. The image can then be
+     *               larger than @p box, it's meant to be drawn fitted in a frame. false: exactly
+     *               @p box.
      * @return nullptr if no icon is found or it can't be loaded.
      */
     std::shared_ptr<RImage> icon(const ABIconKey &key, SkISize box = {0, 0}, RDevice *device = nullptr,
-                                 const ABShadow *shadow = nullptr) noexcept;
+                                 const ABShadow *shadow = nullptr, bool roundSize = false) noexcept;
+
+    /**
+     * @brief The standard icon size icon() rounds @p pixels up to.
+     *
+     * 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512 and then multiples of 256. 0 or less: 0.
+     */
+    static Int32 RoundIconPixels(Int32 pixels) noexcept;
 
     /**
      * @brief For AKImageFrame::setImageProvider(): @p key at the size it's drawn at.
@@ -95,9 +148,12 @@ public:
      * smaller, the shadow's padding is ABShadow::PaddingFor(pixelSize, shadow->radius) (the
      * @ref ABShadow::padding given is ignored). The frame should then extend past the icon's area
      * by @ref ABShadow::radius times the icon size on each side.
+     *
+     * @param roundSize Rounds pixelSize up first (see icon()), so the image may be larger than the
+     *                  frame asked for. false: exactly pixelSize.
      */
     static ImageProvider IconProvider(const ABIconKey &key, RDevice *device = nullptr,
-                                      std::optional<ABShadow> shadow = std::nullopt) noexcept;
+                                      std::optional<ABShadow> shadow = std::nullopt, bool roundSize = false) noexcept;
 
     /**
      * @brief Draws a generated asset (see ABGenerators), e.g. Kay's theme assets.
@@ -109,6 +165,20 @@ public:
      * @return nullptr if the generator is unknown or its parameters are invalid.
      */
     std::shared_ptr<RImage> generate(const ABGenKey &key, RDevice *device = nullptr) noexcept;
+
+    /**
+     * @brief A picture (e.g. the desktop's wallpaper) decoded for an area of the screen.
+     *
+     * Everything showing the same picture for the same area (the desktop, the lock screen,
+     * Launchpad…) gets the same image. With ABPicture::Fit::Cover it covers the area, uncropped (the
+     * caller crops it), decoded no larger than the picture is (SVGs are drawn at the area's size).
+     * Edited files (another mtime or size) are new pictures.
+     *
+     * @param area   In pixels.
+     * @param device DRM device the image is for. nullptr: Ream's main device.
+     * @return nullptr if it can't be read.
+     */
+    std::shared_ptr<RImage> picture(const std::filesystem::path &path, SkISize area, ABPicture::Fit fit, RDevice *device = nullptr) noexcept;
 
     /**
      * @brief Loads an image file (SVG or any raster format Skia decodes).
@@ -137,12 +207,14 @@ public:
      * Rendered from the same file, whatever the size: other sizes of a theme may be different
      * artwork (e.g. padded for panels).
      *
+     * @param roundSize For icons, rounds @p pixels up as icon() does. Other images are always
+     *                  exactly @p pixels.
      * @return @p image itself if it isn't from here (e.g. a thumbnail) or it can't be loaded again.
      */
-    std::shared_ptr<RImage> sized(const std::shared_ptr<RImage> &image, Int32 pixels) noexcept;
+    std::shared_ptr<RImage> sized(const std::shared_ptr<RImage> &image, Int32 pixels, bool roundSize = false) noexcept;
 
     /// For AKImageFrame::setImageProvider(): @p image at the size it's drawn at, see sized() (nullptr for nullptr).
-    static ImageProvider SizedProvider(std::shared_ptr<RImage> image) noexcept;
+    static ImageProvider SizedProvider(std::shared_ptr<RImage> image, bool roundSize = false) noexcept;
 
     /**
      * @brief @p image, fitted in a square of @p pixels minus the padding of @p shadow, over it.
@@ -206,7 +278,7 @@ private:
     };
 
     std::shared_ptr<RImage> findIcon(const ABIconKey &key, SkISize box, RDevice *device, const ABShadow *shadow) noexcept;
-    std::shared_ptr<RImage> load(const Source &source, SkISize box, const ABShadow *shadow) noexcept;
+    std::shared_ptr<RImage> load(const Source &source, SkISize box, const ABShadow *shadow, bool roundSize = false) noexcept;
     const Source *sourceOf(const RImage *image) const noexcept;
     void onReleased(const std::string &key) noexcept;
     void prune() noexcept;

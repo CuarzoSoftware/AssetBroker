@@ -4,6 +4,13 @@
 #include <CZ/skia/core/SkMaskFilter.h>
 #include <CZ/skia/core/SkBlurTypes.h>
 #include <CZ/skia/core/SkRRect.h>
+#include <CZ/skia/core/SkStream.h>
+#include <CZ/skia/effects/SkGradientShader.h>
+#include <CZ/skia/effects/SkImageFilters.h>
+#include <CZ/skia/modules/svg/include/SkSVGDOM.h>
+#include <CZ/skia/modules/svg/include/SkSVGSVG.h>
+#include <CZ/AssetBroker/ABPicture.h>
+#include <cmath>
 #include <CZ/skia/ports/SkFontMgr_fontconfig.h>
 #include <CZ/skia/modules/skparagraph/include/FontCollection.h>
 #include <CZ/skia/modules/skparagraph/src/ParagraphBuilderImpl.h>
@@ -266,6 +273,217 @@ static bool EdgeShadow(const ABGenKey &key, SkColorType colorType, SkBitmap &out
     return true;
 }
 
+/* ------------------------------------------ Windows ---------------------------------------- */
+
+static bool WindowShadow(const ABGenKey &key, SkColorType colorType, SkBitmap &out)
+{
+    if (!Ints(key, 12))
+        return false;
+
+    const Int32 width { static_cast<Int32>(std::clamp<Int64>(key.ints[0], 0, MaxSize)) };
+    const Int32 height { static_cast<Int32>(std::clamp<Int64>(key.ints[1], 0, MaxSize)) };
+    const Int32 scale { Scale(key.ints[2]) };
+    const Int32 radius { static_cast<Int32>(std::clamp<Int64>(key.ints[3], 0, 512)) };
+    const Int32 offsetX { static_cast<Int32>(std::clamp<Int64>(key.ints[4], -512, 512)) };
+    const Int32 offsetY { static_cast<Int32>(std::clamp<Int64>(key.ints[5], -512, 512)) };
+    const Int32 rTL { static_cast<Int32>(std::clamp<Int64>(key.ints[6], 0, MaxSize)) };
+    const Int32 rTR { static_cast<Int32>(std::clamp<Int64>(key.ints[7], 0, MaxSize)) };
+    const Int32 rBR { static_cast<Int32>(std::clamp<Int64>(key.ints[8], 0, MaxSize)) };
+    const Int32 rBL { static_cast<Int32>(std::clamp<Int64>(key.ints[9], 0, MaxSize)) };
+    const bool dark { key.ints[10] != 0 };
+    const bool highlight { key.ints[11] != 0 };
+
+    if (width <= 0 || height <= 0 || radius <= 0)
+        return false;
+
+    // Its margins: an offset moves it towards that side, leaving less room on the opposite one
+    const SkIRect m { SkIRect::MakeLTRB(std::max(0, radius - offsetX), std::max(0, radius - offsetY),
+                                        std::max(0, radius + offsetX), std::max(0, radius + offsetY)) };
+
+    if (!Alloc(out, Int64(m.fLeft + width + m.fRight) * scale, Int64(m.fTop + height + m.fBottom) * scale, colorType))
+        return false;
+
+    SkCanvas c { out };
+    c.clear(SK_ColorTRANSPARENT);
+    c.scale(scale, scale);
+
+    const SkRect rect { SkRect::MakeXYWH(m.fLeft, m.fTop, width, height) };
+    SkVector radii[4] {
+        { Float32(rTL), Float32(rTL) }, // upper-left
+        { Float32(rTR), Float32(rTR) }, // upper-right
+        { Float32(rBR), Float32(rBR) }, // lower-right
+        { Float32(rBL), Float32(rBL) }  // lower-left
+    };
+    SkRRect rrect;
+    rrect.setRectRadii(rect, radii);
+
+    /* Shadow (the blur is in device pixels: scaled like the canvas) */
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setBlendMode(SkBlendMode::kSrc);
+    paint.setImageFilter(SkImageFilters::DropShadowOnly(offsetX, offsetY, Float32(radius)/3.f, Float32(radius)/3.f, 0x69000000, nullptr));
+    c.drawRRect(rrect, paint);
+
+    /* Border */
+    paint.setImageFilter(nullptr);
+    paint.setStrokeWidth(1.f);
+    paint.setStroke(true);
+    paint.setBlendMode(SkBlendMode::kSrcOver);
+
+    if (dark)
+    {
+        // A faint light line at the edge (its outer half survives the clear below) and a dark one
+        // right outside it
+        paint.setColor(0x40FFFFFF);
+        c.drawRRect(rrect, paint);
+        SkRRect outer;
+        rrect.outset(1.f, 1.f, &outer);
+        paint.setColor(0x99000000);
+        c.drawRRect(outer, paint);
+    }
+    else
+    {
+        paint.setColor(0x33000000);
+        c.drawRRect(rrect, paint);
+    }
+
+    /* Clear center (and the inner half of the border) */
+    paint.setStroke(false);
+    paint.setBlendMode(SkBlendMode::kClear);
+    c.drawRRect(rrect, paint);
+
+    if (highlight)
+    {
+        /* White top border */
+        paint.setStrokeWidth(0.25f);
+        paint.setColor(0xFFFFFFFF);
+        paint.setStroke(true);
+        paint.setBlendMode(SkBlendMode::kSrcOver);
+
+        const Int32 topEdge { std::max({ rTL, rTR, 1 }) };
+        SkPoint gPoints[2] { SkPoint(0, rect.fTop), SkPoint(0, rect.fTop + topEdge * 0.5f)};
+        SkColor gColors[2] { 0xFAFFFFFF, 0x00FFFFFF };
+        SkScalar gPos[2] { 0.f, 1.f };
+        paint.setShader(SkGradientShader::MakeLinear(gPoints, gColors, gPos, 2, SkTileMode::kClamp));
+
+        c.save();
+        // Only along the straight top edge: on the corners' curves the thin stroke rasterizes as a
+        // light smear inside the window (on the CPU, see ABGenerators; keep both in sync)
+        c.clipRect(SkRect(rect.fLeft + rTL, rect.fTop - 1, rect.fRight - rTR, rect.fTop + topEdge));
+        SkRRect inner { rrect };
+        inner.inset(0.5f, 0.5f);
+        c.drawRRect(inner, paint);
+        c.restore();
+    }
+
+    return true;
+}
+
+static bool WindowCornerMask(const ABGenKey &key, SkColorType colorType, SkBitmap &out)
+{
+    if (!Ints(key, 4))
+        return false;
+
+    const Int32 radius { static_cast<Int32>(std::clamp<Int64>(key.ints[0], 0, MaxSize)) };
+    const Int32 scale { Scale(key.ints[1]) };
+    const bool left { key.ints[2] != 0 };
+    const bool top { key.ints[3] != 0 };
+
+    if (radius <= 0 || !Alloc(out, Int64(radius) * scale, Int64(radius) * scale, colorType))
+        return false;
+
+    SkCanvas c { out };
+    c.clear(SK_ColorTRANSPARENT);
+    c.scale(scale, scale);
+
+    // The content is kept inside the disk, the square corner outside is cut
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setColor(SK_ColorBLACK);
+    c.drawCircle(SkPoint::Make(left ? radius : 0, top ? radius : 0), radius, paint);
+    return true;
+}
+
+/* ------------------------------------------ Pictures --------------------------------------- */
+
+// Wallpapers are as large as screens
+static constexpr Int64 MaxPictureSize { 16384 };
+
+static bool Picture(const ABGenKey &key, SkColorType colorType, SkBitmap &out)
+{
+    // ints: area width, height, fit, and the file's mtime and size (only part of the key: an edited
+    // file is another picture). strings: path
+    if (key.ints.size() != 5 || key.strings.size() != 1 || key.strings[0].empty())
+        return false;
+
+    const SkISize area { static_cast<Int32>(std::clamp<Int64>(key.ints[0], 0, MaxPictureSize)),
+                         static_cast<Int32>(std::clamp<Int64>(key.ints[1], 0, MaxPictureSize)) };
+    const auto fit { static_cast<ABPicture::Fit>(std::clamp<Int64>(key.ints[2], 0, 2)) };
+    const std::filesystem::path path { key.strings[0] };
+
+    if (area.isEmpty())
+        return false;
+
+    const auto allocated = [&out, colorType](SkISize size) {
+        return size.width() <= MaxPictureSize && size.height() <= MaxPictureSize &&
+               Int64(size.width()) * size.height() <= ABPicture::MaxPixels &&
+               out.tryAllocPixels(SkImageInfo::Make(size, colorType, kPremul_SkAlphaType));
+    };
+
+    std::string ext { path.extension().string() };
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c){ return std::tolower(c); });
+
+    if (ext == ".svg")
+    {
+        auto stream { SkMemoryStream::MakeFromFile(path.c_str()) };
+        auto dom { stream ? SkSVGDOM::MakeFromStream(*stream) : nullptr };
+
+        if (!dom || !dom->getRoot())
+            return false;
+
+        const SkSize intrinsic { dom->containerSize() };
+        SkSize natural { intrinsic };
+
+        if (const SkTLazy<SkRect> &viewBox { dom->getRoot()->getViewBox() }; viewBox.isValid())
+        {
+            if (natural.fWidth <= 0)  natural.fWidth  = viewBox->width();
+            if (natural.fHeight <= 0) natural.fHeight = viewBox->height();
+        }
+
+        // Drawn at the size it's shown at, larger than its own if needed (it's a vector)
+        SkISize size { area };
+
+        if (!natural.isEmpty() && fit != ABPicture::Fit::Fill)
+        {
+            const float ratio { fit == ABPicture::Fit::Cover ?
+                std::max(area.width() / natural.width(), area.height() / natural.height()) :
+                std::min(area.width() / natural.width(), area.height() / natural.height()) };
+            size = { std::max(1, int(std::ceil(natural.width() * ratio))), std::max(1, int(std::ceil(natural.height() * ratio))) };
+        }
+
+        if (!allocated(size))
+            return false;
+
+        SkCanvas canvas { out };
+        canvas.clear(SK_ColorTRANSPARENT);
+        dom->setContainerSize(SkSize::Make(size.width(), size.height()));
+
+        if (!intrinsic.isEmpty())
+            canvas.scale(size.width() / intrinsic.width(), size.height() / intrinsic.height());
+
+        dom->render(&canvas);
+        return true;
+    }
+
+    const SkBitmap decoded { ABPicture::DecodeFile(path, [area, fit](SkISize size){ return ABPicture::Fitted(size, area, fit); }) };
+
+    if (decoded.isNull() || !allocated(decoded.dimensions()))
+        return false;
+
+    // In the device's format
+    return decoded.readPixels(out.pixmap());
+}
+
 /* ------------------------------------------- Glyph ----------------------------------------- */
 
 static std::mutex s_fontMutex;
@@ -353,7 +571,10 @@ ABGenerators::Func ABGenerators::Find(std::string_view name) noexcept
         { AKRoundLine3Patch,       RoundLine3Patch },
         { AKScrollRail3Patch,      ScrollRail3Patch },
         { AKEdgeShadow,            EdgeShadow },
+        { AKWindowShadow,          WindowShadow },
+        { AKWindowCornerMask,      WindowCornerMask },
         { Glyph,                   ::Glyph },
+        { Picture,                 ::Picture },
     };
 
     auto it { generators.find(name) };

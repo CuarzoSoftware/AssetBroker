@@ -62,6 +62,7 @@ private:
     bool handleLoad(Client &client, const char *data, size_t size) noexcept;
     bool handleLoadIcon(Client &client, const char *data, size_t size) noexcept;
     bool handleRelease(Client &client, const char *data, size_t size) noexcept;
+    bool handleStats(Client &client, size_t size) noexcept;
     bool sendAsset(Client &client, ABProtocol::LoadReply &reply, const std::filesystem::path &path,
                    Int32 boxWidth, Int32 boxHeight, UInt64 deviceId, const ABProtocol::Shadow &shadow) noexcept;
     bool sendFailure(Client &client, ABProtocol::LoadReply &reply, ABProtocol::Status status) noexcept;

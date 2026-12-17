@@ -1,4 +1,5 @@
 #include <CZ/AssetBroker/ABServer.h>
+#include <unordered_set>
 #include <CZ/AssetBroker/ABProtocol.h>
 #include <CZ/AssetBroker/ABUtils.h>
 #include <CZ/AssetBroker/ABLog.h>
@@ -311,10 +312,53 @@ bool ABServer::handleMessage(Client &client, const char *data, size_t size) noex
         return handleGenerate(client, data, size);
     case ABProtocol::Op::Release:
         return handleRelease(client, data, size);
+    case ABProtocol::Op::Stats:
+        return handleStats(client, size);
     default:
         ABLog(CZWarning, CZLN, "Client {} (pid {}) sent an invalid message", client.id, client.pid);
         return false;
     }
+}
+
+bool ABServer::handleStats(Client &client, size_t size) noexcept
+{
+    if (size != sizeof(ABProtocol::Stats))
+        return false;
+
+    // How many processes hold each asset: without the service, each would have its own copy (a
+    // process may have more than one connection). The one asking isn't one of them
+    std::unordered_map<UInt64, std::unordered_set<pid_t>> holders;
+    std::unordered_set<pid_t> processes;
+
+    for (const auto &[id, other] : m_clients)
+    {
+        if (other.get() == &client)
+            continue;
+
+        processes.insert(other->pid);
+
+        for (const auto &[assetId, refs] : other->refs)
+            if (refs > 0)
+                holders[assetId].insert(other->pid);
+    }
+
+    ABProtocol::StatsReply reply {};
+    reply.clients = static_cast<UInt32>(processes.size());
+
+    for (const auto &[key, asset] : m_assets)
+    {
+        if (!asset->image)
+            continue;
+
+        // The pixels: what a copy takes, roughly (tiling and compression aside)
+        const UInt64 bytes { UInt64(asset->image->size().width()) * UInt64(asset->image->size().height()) * 4 };
+        const auto it { holders.find(asset->id) };
+        reply.assets++;
+        reply.usedBytes += bytes;
+        reply.unsharedBytes += bytes * (it == holders.end() ? 0 : it->second.size());
+    }
+
+    return ABProtocol::Send(client.source->fd(), &reply, sizeof(reply));
 }
 
 bool ABServer::handleLoad(Client &client, const char *data, size_t size) noexcept

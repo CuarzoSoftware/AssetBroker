@@ -2,6 +2,7 @@
 #include <CZ/AssetBroker/ABLocalBackend.h>
 #include <CZ/AssetBroker/ABRemoteBackend.h>
 #include <CZ/AssetBroker/ABUtils.h>
+#include <CZ/AssetBroker/ABGenerators.h>
 #include <CZ/AssetBroker/ABLog.h>
 #include <CZ/Ream/RCore.h>
 #include <CZ/Ream/RDevice.h>
@@ -13,6 +14,11 @@
 #include <CZ/skia/effects/SkImageFilters.h>
 #include <CZ/Core/CZCore.h>
 #include <CZ/XDG/XDGKit.h>
+#include <CZ/XDG/XDGINI.h>
+#include <cmath>
+#include <fstream>
+#include <pwd.h>
+#include <unistd.h>
 #include <format>
 #include <cstring>
 #include <cstdlib>
@@ -21,6 +27,115 @@ using namespace CZ;
 
 static std::weak_ptr<ABCore> s_core;
 static constexpr UInt64 ReconnectInterval { 2000 };
+
+static std::filesystem::path ConfigPath() noexcept
+{
+    std::filesystem::path dir;
+
+    if (const char *config { getenv("XDG_CONFIG_HOME") }; config && config[0] == '/')
+        dir = config;
+    else if (const char *home { getenv("HOME") }; home && home[0] == '/')
+        dir = std::filesystem::path(home) / ".config";
+    else if (const passwd *pw { getpwuid(getuid()) }; pw && pw->pw_dir)
+        dir = std::filesystem::path(pw->pw_dir) / ".config";
+    else
+        return {};
+
+    return dir / "cz-asset-broker" / "asset-broker.conf";
+}
+
+static std::filesystem::path SessionPath() noexcept
+{
+    const char *runtime { getenv("XDG_RUNTIME_DIR") };
+    return runtime && runtime[0] == '/' ? std::filesystem::path(runtime) / "cz-asset-broker.session" : std::filesystem::path {};
+}
+
+// "Enabled" in [AssetBroker] of @p path, nullopt if it isn't there
+static std::optional<bool> ReadEnabled(const std::filesystem::path &path) noexcept
+{
+    std::error_code ec;
+
+    if (path.empty() || !std::filesystem::is_regular_file(path, ec))
+        return std::nullopt;
+
+    const auto ini { XDGINI::LoadFile(path) };
+
+    if (!ini)
+        return std::nullopt;
+
+    const auto group { ini->find("AssetBroker") };
+
+    if (group == ini->end())
+        return std::nullopt;
+
+    const auto value { group->second.find("Enabled") };
+
+    if (value == group->second.end())
+        return std::nullopt;
+
+    return !(value->second == "false" || value->second == "0");
+}
+
+static bool WriteEnabled(const std::filesystem::path &path, bool enabled) noexcept
+{
+    if (path.empty())
+        return false;
+
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+
+    // Written aside and renamed: never half written
+    const std::filesystem::path tmp { path.string() + ".tmp" };
+
+    {
+        std::ofstream out { tmp, std::ios::trunc };
+
+        if (!out)
+            return false;
+
+        out << "[AssetBroker]\nEnabled=" << (enabled ? "true" : "false") << '\n';
+
+        if (!out.flush())
+            return false;
+    }
+
+    std::filesystem::rename(tmp, path, ec);
+    return !ec;
+}
+
+bool ABCore::Enabled() noexcept
+{
+    return ReadEnabled(ConfigPath()).value_or(true);
+}
+
+bool ABCore::SetEnabled(bool enabled) noexcept
+{
+    return WriteEnabled(ConfigPath(), enabled);
+}
+
+void ABCore::RecordSessionEnabled() noexcept
+{
+    if (!WriteEnabled(SessionPath(), Enabled()))
+        ABLog(CZWarning, CZLN, "Can't record whether the session shares assets");
+}
+
+std::optional<bool> ABCore::SessionEnabled() noexcept
+{
+    return ReadEnabled(SessionPath());
+}
+
+std::optional<ABCore::Stats> ABCore::QueryStats() noexcept
+{
+    // Its own connection, closed right after. Connecting starts the service (socket activation):
+    // callers only ask while it's enabled
+    auto backend { ABRemoteBackend::Connect() };
+    ABProtocol::StatsReply reply {};
+
+    if (!backend || !backend->stats(reply))
+        return std::nullopt;
+
+    return Stats { reply.clients, reply.assets, reply.usedBytes, reply.unsharedBytes };
+}
 
 std::shared_ptr<ABCore> ABCore::GetOrMake(ABMode mode) noexcept
 {
@@ -47,6 +162,10 @@ std::shared_ptr<ABCore> ABCore::GetOrMake(ABMode mode) noexcept
         else if (strcmp(env, "auto") == 0)   mode = ABMode::Auto;
         else ABLog(CZWarning, CZLN, "Invalid CZ_ASSET_BROKER_MODE '{}' (auto, local or remote)", env);
     }
+
+    // Turned off by the user (Settings): drawn here, the service isn't started
+    else if (mode == ABMode::Auto && !Enabled())
+        mode = ABMode::Local;
 
     auto core { std::shared_ptr<ABCore>(new ABCore(mode)) };
 
@@ -128,10 +247,54 @@ bool ABCore::shouldFallBack() const noexcept
            m_remote->lastStatus() == ABProtocol::Status::Ok; // But the import failed
 }
 
-std::shared_ptr<RImage> ABCore::icon(const ABIconKey &key, SkISize box, RDevice *device, const ABShadow *shadow) noexcept
+Int32 ABCore::RoundIconPixels(Int32 pixels) noexcept
 {
-    auto image { findIcon(key, box, device, shadow) };
+    if (pixels <= 0)
+        return 0;
 
+    for (Int32 size : { 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512 })
+        if (pixels <= size)
+            return size;
+
+    return ((pixels + 255) / 256) * 256;
+}
+
+std::shared_ptr<RImage> ABCore::icon(const ABIconKey &key, SkISize box, RDevice *device, const ABShadow *shadow, bool roundSize) noexcept
+{
+    ABIconKey rounded { key };
+    std::optional<ABShadow> roundedShadow;
+
+    if (roundSize)
+    {
+        if (box.isZero())
+            box = SkISize::Make(key.size * key.scale, key.size * key.scale);
+
+        const Int32 largest { std::max(box.width(), box.height()) };
+        const Int32 standard { RoundIconPixels(largest) };
+
+        if (largest > 0 && standard != largest)
+        {
+            // Everything grows by the same ratio: the same icon, only sharper (and the same key as
+            // an app asking for the standard size)
+            const double ratio { double(standard) / double(largest) };
+            const auto grow = [ratio](Int32 value) { return Int32(std::lround(double(value) * ratio)); };
+
+            box.fWidth = box.width() == largest ? standard : grow(box.width());
+            box.fHeight = box.height() == largest ? standard : grow(box.height());
+            rounded.size = std::max(1, Int32(std::ceil(double(key.size) * ratio - 1e-6)));
+
+            if (shadow)
+            {
+                roundedShadow = *shadow;
+                roundedShadow->padding = grow(shadow->padding);
+                shadow = &*roundedShadow;
+            }
+        }
+    }
+
+    auto image { findIcon(rounded, box, device, shadow) };
+
+    // The original key: sized() rounds again from it
     if (image)
         m_sources.try_emplace(image.get(), key, std::filesystem::path(), device);
 
@@ -198,9 +361,9 @@ std::shared_ptr<RImage> ABCore::findIcon(const ABIconKey &key, SkISize box, RDev
     return result.image ? store(cacheKey, std::move(result.image), std::move(result.keepAlive)) : nullptr;
 }
 
-ABCore::ImageProvider ABCore::IconProvider(const ABIconKey &key, RDevice *device, std::optional<ABShadow> shadow) noexcept
+ABCore::ImageProvider ABCore::IconProvider(const ABIconKey &key, RDevice *device, std::optional<ABShadow> shadow, bool roundSize) noexcept
 {
-    return [key, device, shadow](Int32 pixelSize, Int32 scale) -> std::shared_ptr<RImage>
+    return [key, device, shadow, roundSize](Int32 pixelSize, Int32 scale) -> std::shared_ptr<RImage>
     {
         auto core { ABCore::Get() };
 
@@ -211,10 +374,15 @@ ABCore::ImageProvider ABCore::IconProvider(const ABIconKey &key, RDevice *device
         sized.scale = std::max(1, scale);
         pixelSize = std::max(1, pixelSize);
 
+        // Rounded first, so the size and padding come out as if the app had asked for it (the same
+        // image as other apps' requests at the standard size)
+        if (roundSize)
+            pixelSize = RoundIconPixels(pixelSize);
+
         if (!shadow)
         {
             sized.size = (pixelSize + sized.scale - 1) / sized.scale;
-            return core->icon(sized, SkISize::Make(pixelSize, pixelSize), device);
+            return core->icon(sized, SkISize::Make(pixelSize, pixelSize), device, nullptr, false);
         }
 
         // The icon is what's left inside the shadow's padding
@@ -222,7 +390,7 @@ ABCore::ImageProvider ABCore::IconProvider(const ABIconKey &key, RDevice *device
         padded.padding = ABShadow::PaddingFor(pixelSize, shadow->radius);
         const Int32 iconPixels { std::max(1, pixelSize - 2 * padded.padding) };
         sized.size = (iconPixels + sized.scale - 1) / sized.scale;
-        return core->icon(sized, SkISize::Make(pixelSize, pixelSize), device, &padded);
+        return core->icon(sized, SkISize::Make(pixelSize, pixelSize), device, &padded, false);
     };
 }
 
@@ -255,6 +423,29 @@ std::shared_ptr<RImage> ABCore::generate(const ABGenKey &key, RDevice *device) n
         result = m_local->generate(key, device);
 
     return result.image ? store(cacheKey, std::move(result.image), std::move(result.keepAlive)) : nullptr;
+}
+
+std::shared_ptr<RImage> ABCore::picture(const std::filesystem::path &path, SkISize area, ABPicture::Fit fit, RDevice *device) noexcept
+{
+    if (path.empty() || area.isEmpty())
+        return {};
+
+    // Whatever path it's given by (e.g. a symlink), and edited files are new pictures
+    std::error_code ec;
+    const auto canonical { std::filesystem::canonical(path, ec) };
+    const auto mtime { ec ? std::filesystem::file_time_type {} : std::filesystem::last_write_time(canonical, ec) };
+    const auto size { ec ? 0 : std::filesystem::file_size(canonical, ec) };
+
+    if (ec)
+    {
+        ABLog(CZDebug, CZLN, "Can't open {}: {}", path.c_str(), ec.message());
+        return {};
+    }
+
+    return generate({ ABGenerators::Picture,
+                      { area.width(), area.height(), static_cast<Int64>(fit),
+                        static_cast<Int64>(mtime.time_since_epoch().count()), static_cast<Int64>(size) },
+                      { canonical.native() } }, device);
 }
 
 std::shared_ptr<RImage> ABCore::image(const std::filesystem::path &path, SkISize box, RDevice *device, const ABShadow *shadow) noexcept
@@ -314,13 +505,13 @@ const ABCore::Source *ABCore::sourceOf(const RImage *image) const noexcept
     return it == m_sources.end() ? nullptr : &it->second;
 }
 
-std::shared_ptr<RImage> ABCore::load(const Source &source, SkISize box, const ABShadow *shadow) noexcept
+std::shared_ptr<RImage> ABCore::load(const Source &source, SkISize box, const ABShadow *shadow, bool roundSize) noexcept
 {
     const Source from { source }; // A copy: loading changes the map it's in
-    return from.path.empty() ? icon(from.icon, box, from.device, shadow) : image(from.path, box, from.device, shadow);
+    return from.path.empty() ? icon(from.icon, box, from.device, shadow, roundSize) : image(from.path, box, from.device, shadow);
 }
 
-std::shared_ptr<RImage> ABCore::sized(const std::shared_ptr<RImage> &image, Int32 pixels) noexcept
+std::shared_ptr<RImage> ABCore::sized(const std::shared_ptr<RImage> &image, Int32 pixels, bool roundSize) noexcept
 {
     const Source *source { image ? sourceOf(image.get()) : nullptr };
 
@@ -328,19 +519,19 @@ std::shared_ptr<RImage> ABCore::sized(const std::shared_ptr<RImage> &image, Int3
         return image;
 
     pixels = std::max(1, pixels);
-    auto again { load(*source, { pixels, pixels }, nullptr) };
+    auto again { load(*source, { pixels, pixels }, nullptr, roundSize) };
     return again ? again : image;
 }
 
-ABCore::ImageProvider ABCore::SizedProvider(std::shared_ptr<RImage> image) noexcept
+ABCore::ImageProvider ABCore::SizedProvider(std::shared_ptr<RImage> image, bool roundSize) noexcept
 {
     if (!image)
         return nullptr;
 
     // The pixels are physical: the same artwork whatever the scale is
-    return [image](Int32 pixelSize, Int32) {
+    return [image, roundSize](Int32 pixelSize, Int32) {
         auto core { ABCore::Get() };
-        return core ? core->sized(image, pixelSize) : image;
+        return core ? core->sized(image, pixelSize, roundSize) : image;
     };
 }
 

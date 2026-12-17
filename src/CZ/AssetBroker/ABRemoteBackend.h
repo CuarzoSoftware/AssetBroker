@@ -39,6 +39,9 @@ public:
     /// Asks the service to draw a generated asset. Fails like load().
     Result generate(const ABGenKey &key, RDevice *device) noexcept;
 
+    /// Asks the service how much memory sharing saves. False if it can't answer (e.g. an older service).
+    bool stats(ABProtocol::StatsReply &out) noexcept;
+
     bool remote() const noexcept override { return true; }
 
     /// Status of the last request (Failed also if the connection was lost).
