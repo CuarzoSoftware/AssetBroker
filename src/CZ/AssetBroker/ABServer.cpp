@@ -453,7 +453,7 @@ bool ABServer::handleLoadIcon(Client &client, const char *data, size_t size) noe
 
     const auto path { ABUtils::FindIconFile(*m_xdgKit, key) };
 
-    if (!key.appId.empty() && !m_xdgKit->desktopEntry(key.appId))
+    if (!key.appId.empty() && !ABUtils::AppEntry(*m_xdgKit, key.appId))
         m_desktopMisses.try_emplace(key.appId, now);
 
     if (path.empty())

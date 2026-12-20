@@ -25,10 +25,11 @@ struct CZ::ABIconKey
     std::vector<std::string> names;
 
     /**
-     * @brief App whose icon this is (optional).
+     * @brief App whose icon this is (optional): its desktop entry id, or a window's app id.
      *
      * If set, the Icon of the app's .desktop entry is tried before @ref names (which can then
-     * hold fallbacks, e.g. the app id itself and generic app icons).
+     * hold fallbacks, e.g. the app id itself and generic app icons). A window's app id that isn't
+     * an entry's id finds the entry its windows belong to (XDGKit::desktopEntryForWindow()).
      */
     std::string appId;
 
@@ -48,6 +49,24 @@ struct CZ::ABIconKey
     UInt32 contexts { XDGIconDirectory::AnyContext };
 
     bool operator==(const ABIconKey &other) const noexcept = default;
+
+    /**
+     * @brief The desktop's icon themes, in the order every Cuarzo app searches them: WhiteSur-light,
+     *        WhiteSur, then any theme ("").
+     */
+    static const std::vector<std::string> &DesktopThemes() noexcept;
+
+    /**
+     * @brief The icon of an app, the way the desktop shows it (the dock, the window switcher...).
+     *
+     * @p appId is the app's desktop entry id or one of its windows' app id: e.g. Discord's windows
+     * are "discord", its entry com.discordapp.Discord (see @ref appId). The Icon of its entry is
+     * used, else an icon named after @p appId, else the generic app icon, from DesktopThemes().
+     *
+     * @param size  Nominal size (@ref size).
+     * @param scale @ref scale.
+     */
+    static ABIconKey App(const std::string &appId, Int32 size = 64, Int32 scale = 1) noexcept;
 };
 
 #endif // CZ_ABICONKEY_H

@@ -12,7 +12,7 @@
 #include <vector>
 #include <filesystem>
 
-namespace CZ { class XDGKit; }
+namespace CZ { class XDGKit; class XDGDesktopEntry; }
 
 /**
  * @brief Helpers shared by the library and the service.
@@ -72,9 +72,18 @@ namespace CZ::ABUtils
     std::shared_ptr<RCore> MakeHeadlessRCore() noexcept;
 
     /**
+     * @brief The desktop entry of the app @p appId: an entry id, or a window's app id.
+     *
+     * desktopEntry() of @p appId, else the entry the window belongs to (XDGKit::desktopEntryForWindow(),
+     * e.g. Discord's windows are "discord", its entry com.discordapp.Discord), read again through
+     * desktopEntry() so an edit of the user's copy is noticed. nullptr if there's none.
+     */
+    std::shared_ptr<const XDGDesktopEntry> AppEntry(XDGKit &kit, const std::string &appId) noexcept;
+
+    /**
      * @brief The file of the first icon of @p key found (see XDGIconThemeManager::findIcon()).
      *
-     * The Icon of the .desktop entry of key.appId (if any) is tried first. Names that are absolute
+     * The Icon of the .desktop entry of key.appId (if any, see AppEntry()) is tried first. Names that are absolute
      * paths are used as is if the file exists. When an icon has both,
      * the SVG is preferred (if accepted by @p key's extensions). Empty if none is found.
      */

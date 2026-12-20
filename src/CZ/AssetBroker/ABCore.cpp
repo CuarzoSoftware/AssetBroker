@@ -321,8 +321,15 @@ std::shared_ptr<RImage> ABCore::findIcon(const ABIconKey &key, SkISize box, RDev
 
     if (remote())
     {
-        const std::string cacheKey { std::format("icon:{}:{}x{}:{}:{}", device->id(), box.width(), box.height(),
-                                                 ABUtils::ShadowString(shadow), ABUtils::IconKeyString(key)) };
+        // An app's icon asked again after forgetAppIcon() is another key: the service looks it up again
+        UInt32 generation { 0 };
+
+        if (!key.appId.empty())
+            if (auto it { m_appIconGenerations.find(key.appId) }; it != m_appIconGenerations.end())
+                generation = it->second;
+
+        const std::string cacheKey { std::format("icon:{}:{}x{}:{}:{}:{}", device->id(), box.width(), box.height(),
+                                                 ABUtils::ShadowString(shadow), generation, ABUtils::IconKeyString(key)) };
 
         if (auto image { cached(cacheKey) })
             return image;
@@ -359,6 +366,23 @@ std::shared_ptr<RImage> ABCore::findIcon(const ABIconKey &key, SkISize box, RDev
 
     auto result { m_local->load(path, box, device, shadow) };
     return result.image ? store(cacheKey, std::move(result.image), std::move(result.keepAlive)) : nullptr;
+}
+
+std::shared_ptr<RImage> ABCore::appIcon(const std::string &appId, Int32 pixels, RDevice *device, const ABShadow *shadow, bool roundSize) noexcept
+{
+    pixels = std::max(1, pixels);
+    return icon(ABIconKey::App(appId, pixels), SkISize::Make(pixels, pixels), device, shadow, roundSize);
+}
+
+ABCore::ImageProvider ABCore::AppIconProvider(const std::string &appId, RDevice *device, std::optional<ABShadow> shadow, bool roundSize) noexcept
+{
+    return IconProvider(ABIconKey::App(appId), device, shadow, roundSize);
+}
+
+void ABCore::forgetAppIcon(const std::string &appId) noexcept
+{
+    if (!appId.empty())
+        m_appIconGenerations[appId]++;
 }
 
 ABCore::ImageProvider ABCore::IconProvider(const ABIconKey &key, RDevice *device, std::optional<ABShadow> shadow, bool roundSize) noexcept

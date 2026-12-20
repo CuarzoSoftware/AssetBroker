@@ -156,6 +156,40 @@ public:
                                       std::optional<ABShadow> shadow = std::nullopt, bool roundSize = false) noexcept;
 
     /**
+     * @name App icons
+     *
+     * The icon of an app as the desktop shows it, the same everywhere (the dock, the window
+     * switcher, Launchpad...): see ABIconKey::App().
+     */
+    ///@{
+
+    /**
+     * @brief The icon of the app @p appId (a desktop entry id or a window's app id), fitted in a
+     *        square of @p pixels.
+     *
+     * icon() of ABIconKey::App(), its nominal size @p pixels. Never a missing icon unless no
+     * generic app icon is installed either.
+     */
+    std::shared_ptr<RImage> appIcon(const std::string &appId, Int32 pixels, RDevice *device = nullptr,
+                                    const ABShadow *shadow = nullptr, bool roundSize = false) noexcept;
+
+    /// For AKImageFrame::setImageProvider(): the icon of the app @p appId at the size it's drawn at (see IconProvider()).
+    static ImageProvider AppIconProvider(const std::string &appId, RDevice *device = nullptr,
+                                         std::optional<ABShadow> shadow = std::nullopt, bool roundSize = false) noexcept;
+
+    /**
+     * @brief Its entry changed (e.g. the user picked another icon): appIcon() and icon() of keys
+     *        with this @ref ABIconKey::appId look it up again.
+     *
+     * Images already handed out stay as they are. Lookups in this process notice edits of the
+     * user's entries by themselves (see XDGKit::desktopEntry()); with the service, its answers
+     * for the app are cached here until this is called.
+     */
+    void forgetAppIcon(const std::string &appId) noexcept;
+
+    ///@}
+
+    /**
      * @brief Draws a generated asset (see ABGenerators), e.g. Kay's theme assets.
      *
      * In ABMode::Auto, generators the service doesn't have (e.g. a service from an older version)
@@ -293,6 +327,7 @@ private:
     std::vector<Shadowed> m_shadowed;
     std::unique_ptr<CZTimer> m_pruneTimer;
     UInt32 m_gracePeriodMs;
+    std::unordered_map<std::string, UInt32> m_appIconGenerations; // forgetAppIcon() calls by app id. Last: inline accessors keep their offsets
 };
 
 #endif // CZ_ABCORE_H

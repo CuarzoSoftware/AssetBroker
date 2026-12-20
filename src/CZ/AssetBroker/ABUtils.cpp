@@ -240,13 +240,30 @@ std::shared_ptr<RCore> ABUtils::MakeHeadlessRCore() noexcept
     return RCore::Make(options);
 }
 
+std::shared_ptr<const XDGDesktopEntry> ABUtils::AppEntry(XDGKit &kit, const std::string &appId) noexcept
+{
+    if (appId.empty())
+        return {};
+
+    if (auto entry { kit.desktopEntry(appId) })
+        return entry;
+
+    // A window's app id: its entry's results are cached, desktopEntry() notices edits
+    auto entry { kit.desktopEntryForWindow(appId) };
+
+    if (!entry)
+        return {};
+
+    auto current { kit.desktopEntry(entry->id) };
+    return current ? current : entry;
+}
+
 std::filesystem::path ABUtils::FindIconFile(XDGKit &kit, const ABIconKey &key) noexcept
 {
     std::vector<std::string> extra;
 
-    if (!key.appId.empty())
-        if (auto entry { kit.desktopEntry(key.appId) }; entry && !entry->icon.empty())
-            extra.emplace_back(entry->icon);
+    if (auto entry { AppEntry(kit, key.appId) }; entry && !entry->icon.empty())
+        extra.emplace_back(entry->icon);
 
     const std::vector<std::string> *lists[] { &extra, &key.names };
 
