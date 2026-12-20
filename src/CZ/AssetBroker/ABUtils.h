@@ -81,6 +81,18 @@ namespace CZ::ABUtils
     std::shared_ptr<const XDGDesktopEntry> AppEntry(XDGKit &kit, const std::string &appId) noexcept;
 
     /**
+     * @brief Whether the user picked another icon for the app with @p appId.
+     *
+     * True if its entry (see AppEntry()) is the user's own copy in Cuarzo's applications folder
+     * (see XDGKit::cuarzoApplicationsDir(), e.g. edited by Shelf's Edit App…) and its Icon is
+     * neither empty, nor the app id (what Shelf writes in a copy made from the app's windows), nor
+     * the installed entry's.
+     *
+     * An app whose icon is drawn by its plugin (see ABIconPluginManager) shows the picked one instead.
+     */
+    bool AppIconPicked(XDGKit &kit, const std::string &appId) noexcept;
+
+    /**
      * @brief The file of the first icon of @p key found (see XDGIconThemeManager::findIcon()).
      *
      * The Icon of the .desktop entry of key.appId (if any, see AppEntry()) is tried first. Names that are absolute

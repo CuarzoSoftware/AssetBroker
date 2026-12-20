@@ -278,6 +278,8 @@ public:
     size_t cachedImages() const noexcept { return m_images.size(); }
 
 private:
+    friend class ABIconPluginManager; // Its images share the cache
+
     struct Entry
     {
         std::weak_ptr<RImage> handed;       // What users hold (released → onReleased())

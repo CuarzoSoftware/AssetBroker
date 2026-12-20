@@ -21,6 +21,7 @@ namespace CZ
     class ABLocalBackend;
     class ABRemoteBackend;
     class ABServer;
+    class ABIconPluginManager;
     struct ABIconKey;
     struct ABGenKey;
     struct ABShadow;

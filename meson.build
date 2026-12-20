@@ -57,18 +57,23 @@ endforeach
 
 # -------------- LIBRARY --------------
 
+# Apps' icon plugins (see ABIconPluginManager): the library looks there, plugins are installed there
+ICON_PLUGIN_DIR = join_paths(get_option('prefix'), get_option('libdir'), 'cz-asset-broker', 'icon-plugins')
+
 cz_asset_broker = library(
     'cz-asset-broker',
     sources : run_command('find', './src/CZ/AssetBroker', '-type', 'f', '-name', '*.cpp', check : false).stdout().strip().split('\n'),
     include_directories : ['./src'],
     dependencies : deps,
+    cpp_args : ['-DAB_ICON_PLUGIN_DIR="' + ICON_PLUGIN_DIR + '"', '-DAB_LIBDIR="' + get_option('libdir') + '"'],
     soversion: VERSION_MAJOR,
     install : true)
 
 cz_asset_broker_dep = declare_dependency(
     dependencies: deps,
     include_directories : ['./src/', './src/CZ'],
-    link_with : cz_asset_broker)
+    link_with : cz_asset_broker,
+    variables : { 'iconplugindir' : ICON_PLUGIN_DIR })
 
 pkg.generate(
     cz_asset_broker,
@@ -76,7 +81,8 @@ pkg.generate(
     description: 'Shared icon and asset loading for Cuarzo, optionally served across processes as DMA-bufs.',
     version: meson.project_version(),
     subdirs: ['CZ/AssetBroker'],
-    filebase: 'cz-asset-broker')
+    filebase: 'cz-asset-broker',
+    variables: ['iconplugindir=${libdir}/cz-asset-broker/icon-plugins'])
 
 # -------------- SERVICE --------------
 
@@ -114,4 +120,5 @@ endif
 if get_option('build_examples')
     subdir('src/examples/cz-asset-broker-example')
     subdir('src/examples/cz-asset-broker-bench')
+    subdir('src/examples/cz-asset-broker-icon-plugin-example')
 endif

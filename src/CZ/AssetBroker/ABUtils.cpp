@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cerrno>
+#include <filesystem>
 
 using namespace CZ;
 
@@ -256,6 +257,47 @@ std::shared_ptr<const XDGDesktopEntry> ABUtils::AppEntry(XDGKit &kit, const std:
 
     auto current { kit.desktopEntry(entry->id) };
     return current ? current : entry;
+}
+
+bool ABUtils::AppIconPicked(XDGKit &kit, const std::string &appId) noexcept
+{
+    namespace fs = std::filesystem;
+    const auto entry { AppEntry(kit, appId) };
+    const fs::path own { kit.cuarzoApplicationsDir() };
+
+    if (!entry || own.empty() || entry->path.parent_path() != own)
+        return false;
+
+    // None, or the one Shelf writes when it makes the copy from the app's windows (before it was
+    // installed, see Shelf::ownEntry())
+    if (entry->icon.empty() || entry->icon == entry->id || entry->icon == appId)
+        return false;
+
+    // The installed one: the first after the user's copy (like XDGKit::desktopEntry())
+    std::vector<fs::path> dirs;
+
+    if (const char *dataHome { getenv("XDG_DATA_HOME") }; dataHome && dataHome[0] == '/')
+        dirs.emplace_back(fs::path(dataHome) / "applications");
+    else if (!kit.homeDir().empty())
+        dirs.emplace_back(kit.homeDir() / ".local/share/applications");
+
+    for (const auto &dir : kit.dataDirs())
+        dirs.emplace_back(dir / "applications");
+
+    for (const auto &dir : dirs)
+    {
+        std::error_code ec;
+        const fs::path file { dir / (entry->id + ".desktop") };
+
+        if (!fs::is_regular_file(file, ec))
+            continue;
+
+        const auto installed { XDGDesktopEntry::Load(file) };
+        return !installed || entry->icon != installed->icon;
+    }
+
+    // Made from its windows (no installed one): any other Icon was picked
+    return true;
 }
 
 std::filesystem::path ABUtils::FindIconFile(XDGKit &kit, const ABIconKey &key) noexcept
