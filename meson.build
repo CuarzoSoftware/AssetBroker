@@ -60,6 +60,9 @@ endforeach
 # Apps' icon plugins (see ABIconPluginManager): the library looks there, plugins are installed there
 ICON_PLUGIN_DIR = join_paths(get_option('prefix'), get_option('libdir'), 'cz-asset-broker', 'icon-plugins')
 
+# Made even with no plugin in it: packages own it (apps' plugins are installed into it)
+install_emptydir(ICON_PLUGIN_DIR)
+
 cz_asset_broker = library(
     'cz-asset-broker',
     sources : run_command('find', './src/CZ/AssetBroker', '-type', 'f', '-name', '*.cpp', check : false).stdout().strip().split('\n'),
