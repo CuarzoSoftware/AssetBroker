@@ -78,7 +78,13 @@ namespace CZ::ABGenerators
      */
     inline constexpr const char *Picture                { "picture@1" };
 
-    /// A white glyph stretched to a size x size square (icon fonts). strings: font family, UTF-8 text. ints: size (pixels).
+    /**
+     * @brief A white glyph stretched to a size x size square (icon fonts).
+     *
+     * strings: font family, UTF-8 text and, optionally, the font's file. With the file, only that font
+     * draws the glyph (no fontconfig lookup, no fallback): icon fonts use the Private Use Area, where
+     * other installed fonts (e.g. Nerd Fonts) have glyphs of their own. ints: size (pixels).
+     */
     inline constexpr const char *Glyph                  { "glyph@1" };
 };
 

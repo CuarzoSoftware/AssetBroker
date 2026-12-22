@@ -13,6 +13,7 @@
 #include <cmath>
 #include <CZ/skia/ports/SkFontMgr_fontconfig.h>
 #include <CZ/skia/modules/skparagraph/include/FontCollection.h>
+#include <CZ/skia/modules/skparagraph/include/TypefaceFontProvider.h>
 #include <CZ/skia/modules/skparagraph/src/ParagraphBuilderImpl.h>
 #include <algorithm>
 #include <mutex>
@@ -509,10 +510,48 @@ static sk_sp<skia::textlayout::FontCollection> FontCollection() noexcept
     return s_fontCollection;
 }
 
+// A collection with only the font of the file, registered as family, and no fallback: icon fonts use
+// the Private Use Area, where other fonts (e.g. Nerd Fonts) have glyphs of their own, so neither
+// fontconfig's pick for the family nor a fallback font may draw them. nullptr if it can't be loaded
+static sk_sp<skia::textlayout::FontCollection> FileFontCollection(const std::string &family, const std::string &file) noexcept
+{
+    static std::unordered_map<std::string, sk_sp<skia::textlayout::FontCollection>> collections;
+    std::lock_guard lock { s_fontMutex };
+
+    const std::string id { family + '\n' + file };
+
+    if (auto it { collections.find(id) }; it != collections.end())
+        return it->second;
+
+    sk_sp<skia::textlayout::FontCollection> collection;
+
+    if (auto typeface { SkFontMgr_New_FontConfig(nullptr)->makeFromFile(file.c_str()) })
+    {
+        auto provider { sk_make_sp<skia::textlayout::TypefaceFontProvider>() };
+        provider->registerTypeface(std::move(typeface), SkString(family.c_str()));
+        collection = sk_make_sp<skia::textlayout::FontCollection>();
+        collection->setAssetFontManager(std::move(provider));
+        collection->disableFontFallback();
+    }
+    else
+        ABLog(CZWarning, CZLN, "Can't load the font {}: {} is looked up by its name", file, family);
+
+    collections[id] = collection; // Also when it failed: warned once
+    return collection;
+}
+
 static bool Glyph(const ABGenKey &key, SkColorType colorType, SkBitmap &out)
 {
-    if (key.ints.size() != 1 || key.strings.size() != 2 || key.strings[1].empty())
+    if (key.ints.size() != 1 || key.strings.size() < 2 || key.strings.size() > 3 || key.strings[1].empty())
         return false;
+
+    sk_sp<skia::textlayout::FontCollection> collection;
+
+    if (key.strings.size() == 3 && !key.strings[2].empty())
+        collection = FileFontCollection(key.strings[0], key.strings[2]);
+
+    if (!collection)
+        collection = FontCollection();
 
     const Int32 size { static_cast<Int32>(std::clamp<Int64>(key.ints[0], 1, MaxSize)) };
 
@@ -525,7 +564,7 @@ static bool Glyph(const ABGenKey &key, SkColorType colorType, SkBitmap &out)
     skia::textlayout::ParagraphStyle paragraphStyle;
     paragraphStyle.setTextDirection(skia::textlayout::TextDirection::kLtr);
 
-    auto builder { skia::textlayout::ParagraphBuilderImpl::make(paragraphStyle, FontCollection()) };
+    auto builder { skia::textlayout::ParagraphBuilderImpl::make(paragraphStyle, collection) };
 
     if (!builder)
         return false;
