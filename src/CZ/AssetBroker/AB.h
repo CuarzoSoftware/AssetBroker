@@ -16,6 +16,8 @@
 namespace CZ
 {
     class ABCore;
+    class ABAsync;
+    class ABRequest;
     class ABRasterizer;
     class ABBackend;
     class ABLocalBackend;
@@ -41,6 +43,18 @@ namespace CZ
 
         /// Only use the service. ABCore::GetOrMake() fails if it's not reachable.
         Remote
+    };
+
+    /**
+     * @brief Why an image couldn't be loaded (see ABRequest).
+     *
+     * @ingroup AssetBroker
+     */
+    enum class ABError
+    {
+        None,
+        NotFound,   ///< No such icon or file
+        Failed      ///< It couldn't be read, decoded or uploaded
     };
 };
 

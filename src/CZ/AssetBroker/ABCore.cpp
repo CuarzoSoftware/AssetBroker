@@ -1,4 +1,5 @@
 #include <CZ/AssetBroker/ABCore.h>
+#include <CZ/AssetBroker/ABAsync.h>
 #include <CZ/AssetBroker/ABLocalBackend.h>
 #include <CZ/AssetBroker/ABRemoteBackend.h>
 #include <CZ/AssetBroker/ABUtils.h>
@@ -26,7 +27,6 @@
 using namespace CZ;
 
 static std::weak_ptr<ABCore> s_core;
-static constexpr UInt64 ReconnectInterval { 2000 };
 
 static std::filesystem::path ConfigPath() noexcept
 {
@@ -200,6 +200,7 @@ ABCore::ABCore(ABMode mode) noexcept :
 
 ABCore::~ABCore() noexcept
 {
+    m_async.reset(); // Waits for the image being loaded
     m_pruneTimer.reset();
     m_images.clear();
 }
@@ -220,6 +221,7 @@ bool ABCore::tryConnect() noexcept
     if (remote())
         return true;
 
+    const bool timedOut { m_remote && m_remote->timedOut() };
     m_remote.reset();
 
     if (m_mode == ABMode::Local || !canImportDMA())
@@ -227,11 +229,16 @@ bool ABCore::tryConnect() noexcept
 
     const UInt64 now { ABUtils::NowMs() };
 
-    if (m_lastConnectAttempt != 0 && now - m_lastConnectAttempt < ReconnectInterval)
+    // It stopped answering: each attempt to connect would wait for it in vain
+    if (timedOut)
+        m_nextConnectAttempt = now + StuckInterval;
+
+    if (now < m_nextConnectAttempt)
         return false;
 
-    m_lastConnectAttempt = now;
     m_remote = ABRemoteBackend::Connect();
+    const UInt64 end { ABUtils::NowMs() };
+    m_nextConnectAttempt = end + (!m_remote && end - now > 500 ? StuckInterval : ReconnectInterval);
     return remote();
 }
 
@@ -259,46 +266,82 @@ Int32 ABCore::RoundIconPixels(Int32 pixels) noexcept
     return ((pixels + 255) / 256) * 256;
 }
 
-std::shared_ptr<RImage> ABCore::icon(const ABIconKey &key, SkISize box, RDevice *device, const ABShadow *shadow, bool roundSize) noexcept
+// What icon() looks up: with roundSize, everything grown so its largest side is a standard size
+struct IconLookup
 {
-    ABIconKey rounded { key };
-    std::optional<ABShadow> roundedShadow;
-
-    if (roundSize)
+    IconLookup(const ABIconKey &k, SkISize b, const ABShadow *s, bool roundSize) noexcept : key(k), box(b), shadow(s)
     {
+        if (!roundSize)
+            return;
+
         if (box.isZero())
             box = SkISize::Make(key.size * key.scale, key.size * key.scale);
 
         const Int32 largest { std::max(box.width(), box.height()) };
-        const Int32 standard { RoundIconPixels(largest) };
+        const Int32 standard { ABCore::RoundIconPixels(largest) };
 
-        if (largest > 0 && standard != largest)
+        if (largest <= 0 || standard == largest)
+            return;
+
+        // Everything grows by the same ratio: the same icon, only sharper (and the same key as
+        // an app asking for the standard size)
+        const double ratio { double(standard) / double(largest) };
+        const auto grow = [ratio](Int32 value) { return Int32(std::lround(double(value) * ratio)); };
+
+        box.fWidth = box.width() == largest ? standard : grow(box.width());
+        box.fHeight = box.height() == largest ? standard : grow(box.height());
+        key.size = std::max(1, Int32(std::ceil(double(key.size) * ratio - 1e-6)));
+
+        if (shadow)
         {
-            // Everything grows by the same ratio: the same icon, only sharper (and the same key as
-            // an app asking for the standard size)
-            const double ratio { double(standard) / double(largest) };
-            const auto grow = [ratio](Int32 value) { return Int32(std::lround(double(value) * ratio)); };
-
-            box.fWidth = box.width() == largest ? standard : grow(box.width());
-            box.fHeight = box.height() == largest ? standard : grow(box.height());
-            rounded.size = std::max(1, Int32(std::ceil(double(key.size) * ratio - 1e-6)));
-
-            if (shadow)
-            {
-                roundedShadow = *shadow;
-                roundedShadow->padding = grow(shadow->padding);
-                shadow = &*roundedShadow;
-            }
+            m_shadow = *shadow;
+            m_shadow->padding = grow(shadow->padding);
+            shadow = &*m_shadow;
         }
     }
 
-    auto image { findIcon(rounded, box, device, shadow) };
+    CZ_DISABLE_COPY(IconLookup)
+
+    ABIconKey key;
+    SkISize box;
+    const ABShadow *shadow;
+
+private:
+    std::optional<ABShadow> m_shadow;
+};
+
+std::shared_ptr<RImage> ABCore::icon(const ABIconKey &key, SkISize box, RDevice *device, const ABShadow *shadow, bool roundSize) noexcept
+{
+    const IconLookup lookup { key, box, shadow, roundSize };
+    auto image { findIcon(lookup.key, lookup.box, device, lookup.shadow) };
 
     // The original key: sized() rounds again from it
     if (image)
         m_sources.try_emplace(image.get(), key, std::filesystem::path(), device);
 
     return image;
+}
+
+std::string ABCore::iconCacheKey(const ABIconKey &key, SkISize box, RDevice *device, const ABShadow *shadow) const noexcept
+{
+    // An app's icon asked again after forgetAppIcon() is another key: the service looks it up again
+    UInt32 generation { 0 };
+
+    if (!key.appId.empty())
+        if (auto it { m_appIconGenerations.find(key.appId) }; it != m_appIconGenerations.end())
+            generation = it->second;
+
+    return std::format("icon:{}:{}x{}:{}:{}:{}", device->id(), box.width(), box.height(), ABUtils::ShadowString(shadow), generation, ABUtils::IconKeyString(key));
+}
+
+std::string ABCore::FileCacheKey(const std::filesystem::path &path, SkISize box, RDevice *device, const ABShadow *shadow) noexcept
+{
+    return std::format("{}:{}x{}:{}:{}", device->id(), box.width(), box.height(), ABUtils::ShadowString(shadow), path.native());
+}
+
+std::string ABCore::GenCacheKey(const ABGenKey &key, RDevice *device) noexcept
+{
+    return std::format("gen:{}:{}", device->id(), ABUtils::GenKeyString(key));
 }
 
 std::shared_ptr<RImage> ABCore::findIcon(const ABIconKey &key, SkISize box, RDevice *device, const ABShadow *shadow) noexcept
@@ -321,15 +364,7 @@ std::shared_ptr<RImage> ABCore::findIcon(const ABIconKey &key, SkISize box, RDev
 
     if (remote())
     {
-        // An app's icon asked again after forgetAppIcon() is another key: the service looks it up again
-        UInt32 generation { 0 };
-
-        if (!key.appId.empty())
-            if (auto it { m_appIconGenerations.find(key.appId) }; it != m_appIconGenerations.end())
-                generation = it->second;
-
-        const std::string cacheKey { std::format("icon:{}:{}x{}:{}:{}:{}", device->id(), box.width(), box.height(),
-                                                 ABUtils::ShadowString(shadow), generation, ABUtils::IconKeyString(key)) };
+        const std::string cacheKey { iconCacheKey(key, box, device, shadow) };
 
         if (auto image { cached(cacheKey) })
             return image;
@@ -359,7 +394,7 @@ std::shared_ptr<RImage> ABCore::findIcon(const ABIconKey &key, SkISize box, RDev
         return {};
     }
 
-    const std::string cacheKey { std::format("{}:{}x{}:{}:{}", device->id(), box.width(), box.height(), ABUtils::ShadowString(shadow), path.native()) };
+    const std::string cacheKey { FileCacheKey(path, box, device, shadow) };
 
     if (auto image { cached(cacheKey) })
         return image;
@@ -385,6 +420,36 @@ void ABCore::forgetAppIcon(const std::string &appId) noexcept
         m_appIconGenerations[appId]++;
 }
 
+// The icon() call of IconProvider() for a pixel size and scale
+struct ProvidedIcon
+{
+    ProvidedIcon(const ABIconKey &k, const std::optional<ABShadow> &s, bool roundSize, Int32 pixels, Int32 scale) noexcept : key(k), pixels(std::max(1, pixels))
+    {
+        key.scale = std::max(1, scale);
+
+        // Rounded first, so the size and padding come out as if the app had asked for it (the same
+        // image as other apps' requests at the standard size)
+        if (roundSize)
+            this->pixels = ABCore::RoundIconPixels(this->pixels);
+
+        Int32 iconPixels { this->pixels };
+
+        // The icon is what's left inside the shadow's padding
+        if (s)
+        {
+            shadow = s;
+            shadow->padding = ABShadow::PaddingFor(this->pixels, s->radius);
+            iconPixels = std::max(1, this->pixels - 2 * shadow->padding);
+        }
+
+        key.size = (iconPixels + key.scale - 1) / key.scale;
+    }
+
+    ABIconKey key;
+    Int32 pixels;
+    std::optional<ABShadow> shadow;
+};
+
 ABCore::ImageProvider ABCore::IconProvider(const ABIconKey &key, RDevice *device, std::optional<ABShadow> shadow, bool roundSize) noexcept
 {
     return [key, device, shadow, roundSize](Int32 pixelSize, Int32 scale) -> std::shared_ptr<RImage>
@@ -394,27 +459,8 @@ ABCore::ImageProvider ABCore::IconProvider(const ABIconKey &key, RDevice *device
         if (!core)
             return {};
 
-        ABIconKey sized { key };
-        sized.scale = std::max(1, scale);
-        pixelSize = std::max(1, pixelSize);
-
-        // Rounded first, so the size and padding come out as if the app had asked for it (the same
-        // image as other apps' requests at the standard size)
-        if (roundSize)
-            pixelSize = RoundIconPixels(pixelSize);
-
-        if (!shadow)
-        {
-            sized.size = (pixelSize + sized.scale - 1) / sized.scale;
-            return core->icon(sized, SkISize::Make(pixelSize, pixelSize), device, nullptr, false);
-        }
-
-        // The icon is what's left inside the shadow's padding
-        ABShadow padded { *shadow };
-        padded.padding = ABShadow::PaddingFor(pixelSize, shadow->radius);
-        const Int32 iconPixels { std::max(1, pixelSize - 2 * padded.padding) };
-        sized.size = (iconPixels + sized.scale - 1) / sized.scale;
-        return core->icon(sized, SkISize::Make(pixelSize, pixelSize), device, &padded, false);
+        const ProvidedIcon icon { key, shadow, roundSize, pixelSize, scale };
+        return core->icon(icon.key, SkISize::Make(icon.pixels, icon.pixels), device, icon.shadow ? &*icon.shadow : nullptr, false);
     };
 }
 
@@ -428,7 +474,7 @@ std::shared_ptr<RImage> ABCore::generate(const ABGenKey &key, RDevice *device) n
     if (!device)
         device = ream->mainDevice();
 
-    const std::string cacheKey { std::format("gen:{}:{}", device->id(), ABUtils::GenKeyString(key)) };
+    const std::string cacheKey { GenCacheKey(key, device) };
 
     if (auto image { cached(cacheKey) })
         return image;
@@ -449,11 +495,8 @@ std::shared_ptr<RImage> ABCore::generate(const ABGenKey &key, RDevice *device) n
     return result.image ? store(cacheKey, std::move(result.image), std::move(result.keepAlive)) : nullptr;
 }
 
-std::shared_ptr<RImage> ABCore::picture(const std::filesystem::path &path, SkISize area, ABPicture::Fit fit, RDevice *device) noexcept
+std::optional<ABGenKey> ABCore::PictureKey(const std::filesystem::path &path, SkISize area, ABPicture::Fit fit) noexcept
 {
-    if (path.empty() || area.isEmpty())
-        return {};
-
     // Whatever path it's given by (e.g. a symlink), and edited files are new pictures
     std::error_code ec;
     const auto canonical { std::filesystem::canonical(path, ec) };
@@ -463,13 +506,22 @@ std::shared_ptr<RImage> ABCore::picture(const std::filesystem::path &path, SkISi
     if (ec)
     {
         ABLog(CZDebug, CZLN, "Can't open {}: {}", path.c_str(), ec.message());
-        return {};
+        return std::nullopt;
     }
 
-    return generate({ ABGenerators::Picture,
+    return ABGenKey { ABGenerators::Picture,
                       { area.width(), area.height(), static_cast<Int64>(fit),
                         static_cast<Int64>(mtime.time_since_epoch().count()), static_cast<Int64>(size) },
-                      { canonical.native() } }, device);
+                      { canonical.native() } };
+}
+
+std::shared_ptr<RImage> ABCore::picture(const std::filesystem::path &path, SkISize area, ABPicture::Fit fit, RDevice *device) noexcept
+{
+    if (path.empty() || area.isEmpty())
+        return {};
+
+    const auto key { PictureKey(path, area, fit) };
+    return key ? generate(*key, device) : nullptr;
 }
 
 std::shared_ptr<RImage> ABCore::image(const std::filesystem::path &path, SkISize box, RDevice *device, const ABShadow *shadow) noexcept
@@ -495,7 +547,7 @@ std::shared_ptr<RImage> ABCore::image(const std::filesystem::path &path, SkISize
     box.fWidth = std::max(0, box.fWidth);
     box.fHeight = std::max(0, box.fHeight);
 
-    const std::string key { std::format("{}:{}x{}:{}:{}", device->id(), box.width(), box.height(), ABUtils::ShadowString(shadow), canonical.native()) };
+    const std::string key { FileCacheKey(canonical, box, device, shadow) };
 
     if (auto image { cached(key) })
         return image;
@@ -539,7 +591,7 @@ std::shared_ptr<RImage> ABCore::sized(const std::shared_ptr<RImage> &image, Int3
 {
     const Source *source { image ? sourceOf(image.get()) : nullptr };
 
-    if (!source)
+    if (!source || source->thumbnail)
         return image;
 
     pixels = std::max(1, pixels);
@@ -566,10 +618,19 @@ std::shared_ptr<RImage> ABCore::shadowed(const std::shared_ptr<RImage> &image, I
 
     pixels = std::max(1, pixels);
 
-    if (const Source *source { sourceOf(image.get()) })
+    if (const Source *source { sourceOf(image.get()) }; source && !source->thumbnail)
         if (auto again { load(*source, { pixels, pixels }, &shadow) })
             return again;
 
+    return drawShadowed(image, pixels, shadow);
+}
+
+std::shared_ptr<RImage> ABCore::drawShadowed(const std::shared_ptr<RImage> &image, Int32 pixels, const ABShadow &shadow) noexcept
+{
+    if (!image)
+        return {};
+
+    pixels = std::max(1, pixels);
     std::erase_if(m_shadowed, [](const Shadowed &s){ return s.source.expired(); });
 
     for (const Shadowed &s : m_shadowed)
@@ -607,6 +668,182 @@ std::shared_ptr<RImage> ABCore::shadowed(const std::shared_ptr<RImage> &image, I
     }
 
     return m_shadowed.emplace_back(image, pixels, shadow, surface->image()).image;
+}
+
+/* --------------------------------- Loading in the background -------------------------------- */
+
+ABAsync &ABCore::async() noexcept
+{
+    if (!m_async)
+        m_async = std::make_unique<ABAsync>(*this);
+
+    return *m_async;
+}
+
+std::shared_ptr<ABRequest> ABCore::iconAsync(const ABIconKey &key, SkISize box, ABRequest::Callback callback, RDevice *device, const ABShadow *shadow, bool roundSize) noexcept
+{
+    auto ream { RCore::Get() };
+
+    if (!ream || (key.names.empty() && key.appId.empty()))
+        return ABAsync::Ready(nullptr);
+
+    IconLookup lookup { key, box, shadow, roundSize };
+
+    if (lookup.box.isZero())
+        lookup.box = SkISize::Make(lookup.key.size * lookup.key.scale, lookup.key.size * lookup.key.scale);
+
+    lookup.box.fWidth = std::max(0, lookup.box.fWidth);
+    lookup.box.fHeight = std::max(0, lookup.box.fHeight);
+    return async().icon(lookup.key, lookup.box, device ? device : ream->mainDevice(), lookup.shadow, key, std::move(callback));
+}
+
+std::shared_ptr<ABRequest> ABCore::appIconAsync(const std::string &appId, Int32 pixels, ABRequest::Callback callback, RDevice *device, const ABShadow *shadow, bool roundSize) noexcept
+{
+    pixels = std::max(1, pixels);
+    return iconAsync(ABIconKey::App(appId, pixels), SkISize::Make(pixels, pixels), std::move(callback), device, shadow, roundSize);
+}
+
+std::shared_ptr<ABRequest> ABCore::generateAsync(const ABGenKey &key, ABRequest::Callback callback, RDevice *device) noexcept
+{
+    auto ream { RCore::Get() };
+
+    if (!ream || key.generator.empty())
+        return ABAsync::Ready(nullptr);
+
+    return async().generate(key, device ? device : ream->mainDevice(), std::move(callback));
+}
+
+std::shared_ptr<ABRequest> ABCore::pictureAsync(const std::filesystem::path &path, SkISize area, ABPicture::Fit fit, ABRequest::Callback callback, RDevice *device) noexcept
+{
+    auto ream { RCore::Get() };
+
+    if (!ream || path.empty() || area.isEmpty())
+        return ABAsync::Ready(nullptr);
+
+    return async().picture(path, area, fit, device ? device : ream->mainDevice(), std::move(callback));
+}
+
+std::shared_ptr<ABRequest> ABCore::imageAsync(const std::filesystem::path &path, SkISize box, ABRequest::Callback callback, RDevice *device, const ABShadow *shadow) noexcept
+{
+    auto ream { RCore::Get() };
+
+    if (!ream || path.empty())
+        return ABAsync::Ready(nullptr);
+
+    box.fWidth = std::max(0, box.fWidth);
+    box.fHeight = std::max(0, box.fHeight);
+    return async().image(path, box, device ? device : ream->mainDevice(), shadow, std::move(callback));
+}
+
+std::shared_ptr<ABRequest> ABCore::thumbnailAsync(const std::filesystem::path &path, Int32 maxSize, ABRequest::Callback callback, RDevice *device) noexcept
+{
+    auto ream { RCore::Get() };
+
+    if (!ream || path.empty() || maxSize <= 0)
+        return ABAsync::Ready(nullptr);
+
+    return async().thumbnail(path, maxSize, device ? device : ream->mainDevice(), std::move(callback));
+}
+
+std::shared_ptr<ABRequest> ABCore::sizedAsync(const std::shared_ptr<RImage> &image, Int32 pixels, ABRequest::Callback callback, bool roundSize) noexcept
+{
+    const Source *source { image ? sourceOf(image.get()) : nullptr };
+
+    if (!source || source->thumbnail)
+        return ABAsync::Ready(image);
+
+    // If it can't be loaded again, the one there is
+    auto again = [image, callback = std::move(callback)](std::shared_ptr<RImage> sized, ABError)
+    {
+        if (callback)
+            callback(sized ? sized : image, ABError::None);
+    };
+
+    pixels = std::max(1, pixels);
+    const Source from { *source };
+    return from.path.empty() ? iconAsync(from.icon, { pixels, pixels }, std::move(again), from.device, nullptr, roundSize) :
+                               imageAsync(from.path, { pixels, pixels }, std::move(again), from.device);
+}
+
+std::shared_ptr<ABRequest> ABCore::shadowedAsync(const std::shared_ptr<RImage> &image, Int32 pixels, const ABShadow &shadow, ABRequest::Callback callback) noexcept
+{
+    if (!image)
+        return ABAsync::Ready(nullptr);
+
+    pixels = std::max(1, pixels);
+    const Source *source { sourceOf(image.get()) };
+
+    if (!source)
+        return ABAsync::Ready(drawShadowed(image, pixels, shadow));
+
+    // If it can't be loaded again, from the one there is
+    auto again = [image, pixels, shadow, callback = std::move(callback)](std::shared_ptr<RImage> shadowed, ABError)
+    {
+        if (!callback)
+            return;
+
+        if (auto core { ABCore::Get() }; core && !shadowed)
+            shadowed = core->drawShadowed(image, pixels, shadow);
+
+        callback(shadowed, shadowed ? ABError::None : ABError::Failed);
+    };
+
+    const Source from { *source };
+
+    if (from.thumbnail)
+        return async().shadowedThumbnail(from, pixels, shadow, std::move(again));
+
+    return from.path.empty() ? iconAsync(from.icon, { pixels, pixels }, std::move(again), from.device, &shadow) :
+                               imageAsync(from.path, { pixels, pixels }, std::move(again), from.device, &shadow);
+}
+
+// A request as what AsyncImageProvider returns: done is called now if it's ready
+static std::shared_ptr<void> Provide(const std::shared_ptr<ABRequest> &request, const std::function<void(std::shared_ptr<RImage>)> &done) noexcept
+{
+    if (request->image() || !request->pending())
+        done(request->image());
+
+    return request;
+}
+
+ABCore::AsyncImageProvider ABCore::AsyncIconProvider(const ABIconKey &key, RDevice *device, std::optional<ABShadow> shadow, bool roundSize) noexcept
+{
+    return [key, device, shadow, roundSize](Int32 pixelSize, Int32 scale, std::function<void(std::shared_ptr<RImage>)> done) -> std::shared_ptr<void>
+    {
+        auto core { ABCore::Get() };
+
+        if (!core)
+            return {};
+
+        const ProvidedIcon icon { key, shadow, roundSize, pixelSize, scale };
+        return Provide(core->iconAsync(icon.key, SkISize::Make(icon.pixels, icon.pixels), [done](std::shared_ptr<RImage> image, ABError){ done(image); },
+                                       device, icon.shadow ? &*icon.shadow : nullptr, false), done);
+    };
+}
+
+ABCore::AsyncImageProvider ABCore::AsyncAppIconProvider(const std::string &appId, RDevice *device, std::optional<ABShadow> shadow, bool roundSize) noexcept
+{
+    return AsyncIconProvider(ABIconKey::App(appId), device, shadow, roundSize);
+}
+
+ABCore::AsyncImageProvider ABCore::AsyncSizedProvider(std::shared_ptr<RImage> image, bool roundSize) noexcept
+{
+    if (!image)
+        return nullptr;
+
+    // The pixels are physical: the same artwork whatever the scale is
+    return [image, roundSize](Int32 pixelSize, Int32, std::function<void(std::shared_ptr<RImage>)> done) -> std::shared_ptr<void>
+    {
+        auto core { ABCore::Get() };
+
+        if (!core)
+        {
+            done(image);
+            return {};
+        }
+
+        return Provide(core->sizedAsync(image, pixelSize, [done](std::shared_ptr<RImage> sized, ABError){ done(sized); }, roundSize), done);
+    };
 }
 
 std::shared_ptr<XDGKit> ABCore::xdgKit() noexcept
@@ -707,6 +944,9 @@ void ABCore::prune() noexcept
 
         ++it;
     }
+
+    if (m_async)
+        m_async->prune();
 
     if (nextExpiration != 0)
         m_pruneTimer->start(nextExpiration - now);

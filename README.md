@@ -31,6 +31,26 @@ frame.setImageProvider(CZ::ABCore::IconProvider(key));
 auto picture { ab->image("/path/to/picture.png", { 512, 0 }) };
 ```
 
+### Loading in the background
+
+The methods above load what isn't cached right away: the caller waits for the file, the decoder and the service. The ones ending in `Async` never do. The work, uploading to the GPU included, is done in a single background thread, and the callback runs from the event loop:
+
+```cpp
+// Destroying the request cancels it
+m_request = ab->iconAsync(key, { 128, 128 }, [this](std::shared_ptr<CZ::RImage> image, CZ::ABError error) {
+    if (image)
+        show(image);
+});
+
+if (m_request->image()) // It was cached: the callback isn't called
+    show(m_request->image());
+
+// For AKImageFrame::setAsyncImageProvider()
+frame.setAsyncImageProvider(CZ::ABCore::AsyncIconProvider(key));
+```
+
+There's `iconAsync()`, `appIconAsync()`, `imageAsync()`, `pictureAsync()`, `generateAsync()`, `sizedAsync()`, `shadowedAsync()` and `thumbnailAsync()` (photos, always decoded in the app). The thread starts with the first request and ends after 30 seconds without any. What's asked for last is loaded first, and equal requests are loaded once. Both kinds share the same cache and return the same images. They must all be called from the main thread.
+
 ### Shadows
 
 Icons and images can be drawn over a drop shadow (`ABShadow`), like desktop icons or dock tiles. The icon and its shadow are one image, shared like any other asset. The image keeps the requested box, with the icon fitted inside it minus `padding` pixels on each side. The blur and offset are fractions of the icon size, so the shadow looks the same at any size:
@@ -59,7 +79,7 @@ Images are shared: requesting the same icon, size and device again returns the s
 
 | Mode | Behavior |
 |---|---|
-| `ABMode::Auto` | Uses the service if it's running; otherwise (or if it goes away) generates assets in-process. Reconnecting is retried on later requests. |
+| `ABMode::Auto` | Uses the service if it's running; otherwise (or if it goes away) generates assets in-process. Reconnecting is retried on later requests (after 30 seconds if it stopped answering). |
 | `ABMode::Local` | Always generates assets in-process. |
 | `ABMode::Remote` | Only uses the service: `GetOrMake()` fails if it's not running. |
 
@@ -95,6 +115,7 @@ Users can turn sharing off in Settings > Displays > Graphics (`ABCore::SetEnable
 | `CZ_ASSET_BROKER_GRACE_MS` | `3000` | How long apps keep released images |
 | `CZ_ASSET_BROKER_SERVER_GRACE_MS` | `10000` | How long the service keeps unused assets |
 | `CZ_ASSET_BROKER_TIMEOUT_MS` | `2000` | How long apps wait for a reply |
+| `CZ_ASSET_BROKER_THREAD_IDLE_MS` | `30000` | How long the background thread of an app stays unused before it ends |
 | `CZ_ASSET_BROKER_LOG_LEVEL` | | Log verbosity (0-6) |
 
 ## Example

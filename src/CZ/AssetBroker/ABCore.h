@@ -5,6 +5,7 @@
 #include <CZ/AssetBroker/ABGenKey.h>
 #include <CZ/AssetBroker/ABShadow.h>
 #include <CZ/AssetBroker/ABPicture.h>
+#include <CZ/AssetBroker/ABRequest.h>
 #include <CZ/Core/CZTimer.h>
 #include <CZ/Ream/Ream.h>
 #include <CZ/skia/core/SkSize.h>
@@ -34,7 +35,11 @@ namespace CZ { class XDGKit; }
  * menus) are not generated again. After that it's released (in remote mode, the service's
  * reference is dropped; the service frees it once no app uses it).
  *
- * Not thread-safe: use it from the thread of the CZCore.
+ * Loading an image takes time (reading, decoding and scaling files, or waiting for the service). The
+ * plain methods do it right away, the ones ending in Async in a background thread, so the app keeps
+ * responding (see "Loading in the background" below).
+ *
+ * Not thread-safe: use it from the thread of the CZCore, the async methods too.
  *
  * @ingroup AssetBroker
  */
@@ -258,12 +263,109 @@ public:
      */
     std::shared_ptr<RImage> shadowed(const std::shared_ptr<RImage> &image, Int32 pixels, const ABShadow &shadow) noexcept;
 
+    /**
+     * @brief Like shadowed(), but always drawn from @p image itself by the GPU: it never reads a
+     *        file or waits for the service (e.g. for what must be shown right away).
+     *
+     * As sharp as @p image allows.
+     */
+    std::shared_ptr<RImage> drawShadowed(const std::shared_ptr<RImage> &image, Int32 pixels, const ABShadow &shadow) noexcept;
+
+    ///@}
+
+    /**
+     * @name Loading in the background
+     *
+     * Like the methods without Async, but the work is done in a single background thread (started
+     * when needed, it ends after a while unused): the calls never wait for files, decoding or the
+     * service. What's asked for last is loaded first.
+     *
+     * They return a request. If the image is cached its image() is there already, else the callback
+     * gets it later, from the event loop. Destroying the request cancels it:
+     *
+     * @code
+     * m_request = ab->iconAsync(key, { 64, 64 }, [this](std::shared_ptr<RImage> image, ABError) { show(image); });
+     *
+     * if (m_request->image()) // Cached
+     *     show(m_request->image());
+     * @endcode
+     *
+     * The images are the same ones (and in the same cache) the other methods return. The callback
+     * may be empty, e.g. to have an image ready for later. The result is never nullptr.
+     */
+    ///@{
+
+    /// Bigger files get no thumbnail (see thumbnailAsync()).
+    static constexpr UInt64 MaxThumbnailFileSize { 64 * 1024 * 1024 };
+
+    /// See icon().
+    std::shared_ptr<ABRequest> iconAsync(const ABIconKey &key, SkISize box, ABRequest::Callback callback, RDevice *device = nullptr,
+                                         const ABShadow *shadow = nullptr, bool roundSize = false) noexcept;
+
+    /// See appIcon().
+    std::shared_ptr<ABRequest> appIconAsync(const std::string &appId, Int32 pixels, ABRequest::Callback callback, RDevice *device = nullptr,
+                                            const ABShadow *shadow = nullptr, bool roundSize = false) noexcept;
+
+    /// See generate().
+    std::shared_ptr<ABRequest> generateAsync(const ABGenKey &key, ABRequest::Callback callback, RDevice *device = nullptr) noexcept;
+
+    /**
+     * @brief See picture().
+     *
+     * If it's cached, whether the file changed is checked in the background: only then the callback
+     * is called, with the new image.
+     */
+    std::shared_ptr<ABRequest> pictureAsync(const std::filesystem::path &path, SkISize area, ABPicture::Fit fit,
+                                            ABRequest::Callback callback, RDevice *device = nullptr) noexcept;
+
+    /// See image().
+    std::shared_ptr<ABRequest> imageAsync(const std::filesystem::path &path, SkISize box, ABRequest::Callback callback,
+                                          RDevice *device = nullptr, const ABShadow *shadow = nullptr) noexcept;
+
+    /**
+     * @brief A picture file (any raster format Skia decodes, upright) fitted in a square of
+     *        @p maxSize pixels, never enlarged.
+     *
+     * Always decoded in this process: they're the app's own, and decoding a large photo in the
+     * service would keep every other app waiting. Changes of the file are noticed as in
+     * pictureAsync(). Files over @ref MaxThumbnailFileSize fail.
+     *
+     * shadowedAsync() draws its shadow in the background too.
+     */
+    std::shared_ptr<ABRequest> thumbnailAsync(const std::filesystem::path &path, Int32 maxSize, ABRequest::Callback callback,
+                                              RDevice *device = nullptr) noexcept;
+
+    /// See sized().
+    std::shared_ptr<ABRequest> sizedAsync(const std::shared_ptr<RImage> &image, Int32 pixels, ABRequest::Callback callback, bool roundSize = false) noexcept;
+
+    /// See shadowed(). Images from elsewhere (not from ABCore) are drawn right away, by the GPU.
+    std::shared_ptr<ABRequest> shadowedAsync(const std::shared_ptr<RImage> &image, Int32 pixels, const ABShadow &shadow, ABRequest::Callback callback) noexcept;
+
+    /**
+     * @brief Same signature as AKImageFrame::AsyncImageProvider: calls @p done with the image for a
+     *        pixel size and screen scale, right away if it's cached, later otherwise. Destroying
+     *        what it returns cancels it.
+     */
+    using AsyncImageProvider = std::function<std::shared_ptr<void>(Int32 pixelSize, Int32 scale, std::function<void(std::shared_ptr<RImage>)> done)>;
+
+    /// For AKImageFrame::setAsyncImageProvider(), see IconProvider().
+    static AsyncImageProvider AsyncIconProvider(const ABIconKey &key, RDevice *device = nullptr,
+                                                std::optional<ABShadow> shadow = std::nullopt, bool roundSize = false) noexcept;
+
+    /// For AKImageFrame::setAsyncImageProvider(), see AppIconProvider().
+    static AsyncImageProvider AsyncAppIconProvider(const std::string &appId, RDevice *device = nullptr,
+                                                   std::optional<ABShadow> shadow = std::nullopt, bool roundSize = false) noexcept;
+
+    /// For AKImageFrame::setAsyncImageProvider(), see SizedProvider() (nullptr for nullptr).
+    static AsyncImageProvider AsyncSizedProvider(std::shared_ptr<RImage> image, bool roundSize = false) noexcept;
+
     ///@}
 
     /**
      * @brief The XDGKit used for local icon lookups (created on first use if none was set).
      *
-     * Not used while remote() (the service looks icons up).
+     * Not used while remote() (the service looks icons up), nor by the async methods (their thread
+     * has its own).
      */
     std::shared_ptr<XDGKit> xdgKit() noexcept;
 
@@ -279,6 +381,8 @@ public:
 
 private:
     friend class ABIconPluginManager; // Its images share the cache
+    friend class ABAsync;             // So do these
+    friend class ABRequest;
 
     struct Entry
     {
@@ -302,7 +406,22 @@ private:
         ABIconKey icon;             // An icon looked up
         std::filesystem::path path; // Otherwise, the file
         RDevice *device { nullptr };
+        Int32 thumbnail { 0 };      // The size asked for if it's one (see thumbnailAsync()), 0 otherwise
+        std::string version {};     // Of the thumbnail's file
     };
+
+    static constexpr UInt64 ReconnectInterval { 2000 };
+    static constexpr UInt64 StuckInterval { 30000 }; // If it didn't answer in time
+
+    // Keys in m_images
+    std::string iconCacheKey(const ABIconKey &key, SkISize box, RDevice *device, const ABShadow *shadow) const noexcept;
+    static std::string FileCacheKey(const std::filesystem::path &path, SkISize box, RDevice *device, const ABShadow *shadow) noexcept;
+    static std::string GenCacheKey(const ABGenKey &key, RDevice *device) noexcept;
+
+    // The generator key of a picture(), nullopt if it can't be opened
+    static std::optional<ABGenKey> PictureKey(const std::filesystem::path &path, SkISize area, ABPicture::Fit fit) noexcept;
+
+    ABAsync &async() noexcept;
 
     // An image from elsewhere over its shadow
     struct Shadowed
@@ -322,14 +441,15 @@ private:
     ABMode m_mode;
     std::shared_ptr<ABLocalBackend> m_local;
     std::shared_ptr<ABRemoteBackend> m_remote;
-    UInt64 m_lastConnectAttempt {};
+    UInt64 m_nextConnectAttempt {};
     std::shared_ptr<XDGKit> m_xdgKit;
     std::unordered_map<std::string, Entry> m_images;
     std::unordered_map<const RImage*, Source> m_sources; // Of the images in m_images
     std::vector<Shadowed> m_shadowed;
     std::unique_ptr<CZTimer> m_pruneTimer;
     UInt32 m_gracePeriodMs;
-    std::unordered_map<std::string, UInt32> m_appIconGenerations; // forgetAppIcon() calls by app id. Last: inline accessors keep their offsets
+    std::unordered_map<std::string, UInt32> m_appIconGenerations; // forgetAppIcon() calls by app id. From here on, last: inline accessors keep their offsets
+    std::unique_ptr<ABAsync> m_async; // Made by the first async call
 };
 
 #endif // CZ_ABCORE_H

@@ -53,7 +53,7 @@ std::filesystem::path ABProtocol::SocketPath() noexcept
     return {};
 }
 
-bool ABProtocol::Send(int socket, const void *data, size_t size, const int *fds, int fdCount) noexcept
+bool ABProtocol::Send(int socket, const void *data, size_t size, const int *fds, int fdCount, bool wait) noexcept
 {
     if (fdCount < 0 || fdCount > MaxFds || size > MaxMessageSize)
         return false;
@@ -81,7 +81,7 @@ bool ABProtocol::Send(int socket, const void *data, size_t size, const int *fds,
 
     ssize_t ret;
 
-    do { ret = sendmsg(socket, &msg, MSG_NOSIGNAL); }
+    do { ret = sendmsg(socket, &msg, MSG_NOSIGNAL | (wait ? 0 : MSG_DONTWAIT)); }
     while (ret < 0 && errno == EINTR);
 
     return ret == static_cast<ssize_t>(size);

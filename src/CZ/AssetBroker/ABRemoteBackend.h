@@ -7,7 +7,10 @@
 #include <CZ/AssetBroker/ABProtocol.h>
 #include <CZ/Core/CZEventSource.h>
 #include <CZ/Core/CZSpFd.h>
+#include <atomic>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 /**
@@ -20,13 +23,21 @@
  * iteration) when the image's Result::keepAlive is destroyed. All of them are released if the
  * connection closes, but already imported images stay valid.
  *
+ * In background mode (see Connect()) requests are made from another thread (always the same one at a
+ * time), while the images are used and released in the main one.
+ *
  * @ingroup AssetBroker
  */
 class CZ::ABRemoteBackend final : public ABBackend, public std::enable_shared_from_this<ABRemoteBackend>
 {
 public:
-    /// Connects to the service. nullptr if it's not running or the handshake fails. Requires a CZCore.
-    static std::shared_ptr<ABRemoteBackend> Connect() noexcept;
+    /**
+     * @brief Connects to the service. nullptr if it's not running or the handshake fails. Requires a CZCore.
+     *
+     * @param background For requests from a thread that isn't the CZCore's. The event loop isn't
+     *                   used: that the service is gone is noticed by the next request.
+     */
+    static std::shared_ptr<ABRemoteBackend> Connect(bool background = false) noexcept;
 
     ~ABRemoteBackend() noexcept;
 
@@ -48,7 +59,13 @@ public:
     ABProtocol::Status lastStatus() const noexcept { return m_lastStatus; }
 
     /// False once the connection is lost (the backend can't be reused).
-    bool connected() const noexcept { return m_source != nullptr; }
+    bool connected() const noexcept { return m_connected; }
+
+    /// Whether the connection was lost because the service didn't reply in time.
+    bool timedOut() const noexcept { return m_timedOut; }
+
+    /// Ends the connection, from any thread: a request waiting for its reply fails right away.
+    void abort() noexcept;
 
 private:
     struct Reference;
@@ -59,9 +76,15 @@ private:
     void disconnect() noexcept;
     void queueRelease(UInt64 assetId) noexcept;
     void flushReleases() noexcept;
-    int fd() const noexcept { return m_source ? m_source->fd() : -1; }
+    int fd() const noexcept { return m_background ? m_fd.get() : m_source ? m_source->fd() : -1; }
 
-    std::shared_ptr<CZEventSource> m_source; // Owns the socket
+    bool m_background { false };
+    CZSpFd m_fd;                             // The socket in background mode, closed when destroyed
+    std::shared_ptr<CZEventSource> m_source; // Otherwise, owns the socket
+    std::atomic<bool> m_connected { false };
+    bool m_timedOut { false };
+    std::atomic<std::thread::id> m_requestsThread {};
+    std::mutex m_releasesMutex;              // In background mode they're queued by the main thread
     UInt64 m_serial {};
     std::vector<UInt64> m_pendingReleases;
     bool m_flushScheduled { false };

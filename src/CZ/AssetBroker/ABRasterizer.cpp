@@ -140,6 +140,36 @@ static std::shared_ptr<RImage> Upload(const SkBitmap &bitmap, const RDRMFormat &
     return RImage::MakeFromPixels(info, format, &constraints);
 }
 
+std::shared_ptr<RImage> ABRasterizer::MakeImage(const SkBitmap &bitmap, RDevice *device) noexcept
+{
+    auto core { RCore::Get() };
+
+    if (!core || bitmap.drawsNothing())
+        return {};
+
+    if (!device)
+        device = core->mainDevice();
+
+    const auto format { ABUtils::IconFormat(device) };
+    const SkColorType colorType { format ? RSKFormat::FromDRM(format->format()) : kUnknown_SkColorType };
+
+    if (colorType == kUnknown_SkColorType)
+        return {};
+
+    RImageConstraints constraints {};
+    constraints.allocator = device;
+
+    if (bitmap.colorType() == colorType)
+        return Upload(bitmap, *format, constraints);
+
+    SkBitmap converted;
+
+    if (!converted.tryAllocPixels(bitmap.info().makeColorType(colorType)) || !bitmap.readPixels(converted.pixmap()))
+        return {};
+
+    return Upload(converted, *format, constraints);
+}
+
 ABRasterizer::Result ABRasterizer::generate(const ABGenKey &key, RDevice *device, const RImageConstraints *constraints) noexcept
 {
     auto core { RCore::Get() };

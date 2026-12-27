@@ -29,7 +29,7 @@ struct ABRemoteBackend::Reference
     }
 };
 
-std::shared_ptr<ABRemoteBackend> ABRemoteBackend::Connect() noexcept
+std::shared_ptr<ABRemoteBackend> ABRemoteBackend::Connect(bool background) noexcept
 {
     if (!CZCore::Get())
     {
@@ -61,6 +61,13 @@ std::shared_ptr<ABRemoteBackend> ABRemoteBackend::Connect() noexcept
     if (fd < 0)
         return {};
 
+    // Never stuck in connect() or sending (replies have their own timeout, see waitReply())
+    if (background)
+    {
+        const timeval timeout { 2, 0 };
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    }
+
     if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
     {
         ABLog(CZDebug, CZLN, "Service not available at {}: {}", path.c_str(), strerror(errno));
@@ -70,6 +77,19 @@ std::shared_ptr<ABRemoteBackend> ABRemoteBackend::Connect() noexcept
 
     auto backend { std::shared_ptr<ABRemoteBackend>(new ABRemoteBackend()) };
     std::weak_ptr<ABRemoteBackend> weak { backend };
+    backend->m_background = background;
+    backend->m_connected = true;
+
+    if (background)
+    {
+        backend->m_fd.reset(fd);
+
+        if (!backend->handshake())
+            return {};
+
+        ABLog(CZDebug, CZLN, "Connected to the service at {} (background)", path.c_str());
+        return backend;
+    }
 
     // Only to notice the service going away between requests (replies are read synchronously)
     backend->m_source = CZEventSource::Make(fd, EPOLLRDHUP, CZOwn::Own,
@@ -153,7 +173,10 @@ bool ABRemoteBackend::waitReply(void *data, size_t size, std::vector<CZSpFd> &fd
     if (ret <= 0 || !(pfd.revents & POLLIN))
     {
         if (ret == 0)
+        {
             ABLog(CZWarning, CZLN, "The service didn't reply in time");
+            m_timedOut = true;
+        }
         else
             ABLog(CZWarning, CZLN, "Lost connection to the service");
         disconnect();
@@ -282,6 +305,7 @@ ABBackend::Result ABRemoteBackend::generate(const ABGenKey &key, RDevice *device
 ABBackend::Result ABRemoteBackend::request(const void *message, size_t size, UInt64 serial, RDevice *device, const std::string &what) noexcept
 {
     m_lastStatus = ABProtocol::Status::Failed;
+    m_requestsThread = std::this_thread::get_id();
 
     if (!ABProtocol::Send(fd(), message, size))
     {
@@ -362,13 +386,22 @@ ABBackend::Result ABRemoteBackend::request(const void *message, size_t size, UIn
 
 void ABRemoteBackend::disconnect() noexcept
 {
-    if (!m_source)
+    if (!m_connected.exchange(false))
         return;
 
-    // The event source closes the fd later (the CZCore may still reference it): tell the service now
-    shutdown(m_source->fd(), SHUT_RDWR);
+    // Tell the service now. The fd is closed later: by the event source (the CZCore may still
+    // reference it), or in background mode when destroyed (the other thread may be using it)
+    if (fd() >= 0)
+        shutdown(fd(), SHUT_RDWR);
+
     m_source.reset();
+    std::lock_guard lock { m_releasesMutex };
     m_pendingReleases.clear();
+}
+
+void ABRemoteBackend::abort() noexcept
+{
+    disconnect();
 }
 
 void ABRemoteBackend::queueRelease(UInt64 assetId) noexcept
@@ -376,7 +409,15 @@ void ABRemoteBackend::queueRelease(UInt64 assetId) noexcept
     if (!connected())
         return;
 
-    m_pendingReleases.emplace_back(assetId);
+    {
+        std::lock_guard lock { m_releasesMutex };
+        m_pendingReleases.emplace_back(assetId);
+    }
+
+    // Released by the worker too (e.g. an image that couldn't be imported): sent before its next
+    // request. By the main thread: there may not be another one
+    if (m_background && std::this_thread::get_id() == m_requestsThread.load())
+        return;
 
     if (m_flushScheduled)
         return;
@@ -396,23 +437,40 @@ void ABRemoteBackend::queueRelease(UInt64 assetId) noexcept
 
 void ABRemoteBackend::flushReleases() noexcept
 {
-    while (connected() && !m_pendingReleases.empty())
+    while (connected())
     {
-        const size_t count { std::min(m_pendingReleases.size(), ABProtocol::MaxReleaseIds) };
+        alignas(UInt64) char buffer[ABProtocol::MaxMessageSize];
+        std::vector<UInt64> ids;
+
+        {
+            std::lock_guard lock { m_releasesMutex };
+            const size_t count { std::min(m_pendingReleases.size(), ABProtocol::MaxReleaseIds) };
+
+            if (count == 0)
+                return;
+
+            ids.assign(m_pendingReleases.begin(), m_pendingReleases.begin() + count);
+            m_pendingReleases.erase(m_pendingReleases.begin(), m_pendingReleases.begin() + count);
+        }
 
         ABProtocol::Release header {};
-        header.count = count;
-
-        alignas(UInt64) char buffer[ABProtocol::MaxMessageSize];
+        header.count = ids.size();
         memcpy(buffer, &header, sizeof(header));
-        memcpy(buffer + sizeof(header), m_pendingReleases.data(), count * sizeof(UInt64));
+        memcpy(buffer + sizeof(header), ids.data(), ids.size() * sizeof(UInt64));
 
-        if (!ABProtocol::Send(fd(), buffer, sizeof(header) + count * sizeof(UInt64)))
+        // Messages are sent whole: both threads can. The main one never waits
+        if (ABProtocol::Send(fd(), buffer, sizeof(header) + ids.size() * sizeof(UInt64), nullptr, 0, !m_background))
+            continue;
+
+        if (m_background && (errno == EAGAIN || errno == EWOULDBLOCK))
         {
-            disconnect();
+            // The service is busy: with the next ones, or before the next request
+            std::lock_guard lock { m_releasesMutex };
+            m_pendingReleases.insert(m_pendingReleases.end(), ids.begin(), ids.end());
             return;
         }
 
-        m_pendingReleases.erase(m_pendingReleases.begin(), m_pendingReleases.begin() + count);
+        disconnect();
+        return;
     }
 }

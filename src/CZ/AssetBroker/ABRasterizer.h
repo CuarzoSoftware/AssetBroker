@@ -64,6 +64,9 @@ public:
      */
     Result generate(const ABGenKey &key, RDevice *device, const RImageConstraints *constraints = nullptr) noexcept;
 
+    /// @p bitmap (any color type) as an image of @p device (nullptr: Ream's main device). nullptr on failure.
+    static std::shared_ptr<RImage> MakeImage(const SkBitmap &bitmap, RDevice *device) noexcept;
+
     /// @p source scaled to fit in @p box (see load()), rounded up and at least 1x1. Empty if @p source is.
     static SkISize FitSize(SkSize source, SkISize box) noexcept;
 

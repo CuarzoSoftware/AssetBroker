@@ -182,8 +182,9 @@ namespace CZ::ABProtocol
     /// $CZ_ASSET_BROKER_SOCKET if set, otherwise $XDG_RUNTIME_DIR/cz-asset-broker. Empty if neither is set.
     std::filesystem::path SocketPath() noexcept;
 
-    /// Sends one message (and @p fdCount fds). Doesn't take ownership of the fds.
-    bool Send(int socket, const void *data, size_t size, const int *fds = nullptr, int fdCount = 0) noexcept;
+    /// Sends one message (and @p fdCount fds). Doesn't take ownership of the fds. @p wait: false to
+    /// fail with EAGAIN rather than block (if the socket is a blocking one).
+    bool Send(int socket, const void *data, size_t size, const int *fds = nullptr, int fdCount = 0, bool wait = true) noexcept;
 
     /**
      * @brief Receives one message.

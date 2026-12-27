@@ -124,4 +124,5 @@ if get_option('build_examples')
     subdir('src/examples/cz-asset-broker-example')
     subdir('src/examples/cz-asset-broker-bench')
     subdir('src/examples/cz-asset-broker-icon-plugin-example')
+    subdir('src/tests/cz-asset-broker-async')
 endif
