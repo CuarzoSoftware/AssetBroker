@@ -134,7 +134,7 @@ private:
 
     ABIconPluginManager(std::shared_ptr<ABCore> core) noexcept;
     bool watch() noexcept;
-    void addWatches() noexcept;
+    void updateWatches() noexcept;
     void rescan() noexcept;
     bool load(Plugin &plugin) noexcept;
     void unload(Plugin &plugin) noexcept;
@@ -145,7 +145,7 @@ private:
     std::unordered_map<std::string, Plugin, StringHash, std::equal_to<>> m_plugins;
     AppIdSet m_appIds;
     std::shared_ptr<CZEventSource> m_inotify;
-    std::unordered_map<int, std::filesystem::path> m_watches; // Watch descriptor → folder
+    std::unordered_set<int> m_watches; // Watch descriptors
     AppIdSet m_pendingChanges;                                 // onIconChanged on the next iteration
     bool m_flushScheduled { false };
 };

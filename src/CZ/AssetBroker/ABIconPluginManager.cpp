@@ -205,18 +205,21 @@ bool ABIconPluginManager::watch() noexcept
             if (n <= 0)
                 break;
 
-            any = true;
+            // Removing a watch queues an IN_IGNORED: it isn't a change (taken as one, it would remove and add them
+            // again, forever). A folder that's gone is told by other events too
+            for (ssize_t i = 0; i < n;)
+            {
+                const auto *event { reinterpret_cast<const inotify_event*>(buffer + i) };
+                any |= (event->mask & IN_IGNORED) == 0;
+                i += ssize_t(sizeof(inotify_event) + event->len);
+            }
         }
 
         if (!any)
             return;
 
-        // Folders made or removed meanwhile are watched again (adding a watch twice updates it)
-        for (const auto &[wd, dir] : m_watches)
-            inotify_rm_watch(m_inotify->fd(), wd);
-
-        m_watches.clear();
-        addWatches();
+        // Folders made or removed meanwhile
+        updateWatches();
         rescan();
     });
 
@@ -226,12 +229,14 @@ bool ABIconPluginManager::watch() noexcept
         return false;
     }
 
-    addWatches();
+    updateWatches();
     return true;
 }
 
-void ABIconPluginManager::addWatches() noexcept
+void ABIconPluginManager::updateWatches() noexcept
 {
+    std::unordered_set<int> watches;
+
     for (const auto &dir : Dirs())
     {
         // The folder, else the closest one above it that exists (to notice it being made)
@@ -245,11 +250,19 @@ void ABIconPluginManager::addWatches() noexcept
             mask = IN_CREATE | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR;
         }
 
-        const int wd { inotify_add_watch(m_inotify->fd(), target.c_str(), mask) };
+        // The same one if it's already watched. IN_MASK_ADD: it may also be the closest one above another
+        const int wd { inotify_add_watch(m_inotify->fd(), target.c_str(), mask | IN_MASK_ADD) };
 
         if (wd >= 0)
-            m_watches[wd] = target;
+            watches.insert(wd);
     }
+
+    // Only the ones not needed anymore (if the folder is gone, it's already removed: that fails)
+    for (int wd : m_watches)
+        if (!watches.contains(wd))
+            inotify_rm_watch(m_inotify->fd(), wd);
+
+    m_watches = std::move(watches);
 }
 
 /* ------------------------------------------ Plugins ------------------------------------------- */
