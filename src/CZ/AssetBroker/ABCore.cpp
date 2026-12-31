@@ -14,11 +14,11 @@
 #include <CZ/skia/core/SkImage.h>
 #include <CZ/skia/effects/SkImageFilters.h>
 #include <CZ/Core/CZCore.h>
+#include <CZ/Core/Utils/CZConfigFile.h>
+#include <CZ/Core/Utils/CZFileUtils.h>
+#include <CZ/Core/Utils/CZPaths.h>
 #include <CZ/XDG/XDGKit.h>
-#include <CZ/XDG/XDGINI.h>
 #include <cmath>
-#include <fstream>
-#include <pwd.h>
 #include <unistd.h>
 #include <format>
 #include <cstring>
@@ -30,77 +30,31 @@ static std::weak_ptr<ABCore> s_core;
 
 static std::filesystem::path ConfigPath() noexcept
 {
-    std::filesystem::path dir;
-
-    if (const char *config { getenv("XDG_CONFIG_HOME") }; config && config[0] == '/')
-        dir = config;
-    else if (const char *home { getenv("HOME") }; home && home[0] == '/')
-        dir = std::filesystem::path(home) / ".config";
-    else if (const passwd *pw { getpwuid(getuid()) }; pw && pw->pw_dir)
-        dir = std::filesystem::path(pw->pw_dir) / ".config";
-    else
-        return {};
-
-    return dir / "cz-asset-broker" / "asset-broker.conf";
+    return CZConfigFile::Path("cz-asset-broker", "asset-broker.conf");
 }
 
 static std::filesystem::path SessionPath() noexcept
 {
-    const char *runtime { getenv("XDG_RUNTIME_DIR") };
-    return runtime && runtime[0] == '/' ? std::filesystem::path(runtime) / "cz-asset-broker.session" : std::filesystem::path {};
+    const std::filesystem::path runtime { CZPaths::Runtime() };
+    return runtime.empty() ? runtime : runtime / "cz-asset-broker.session";
 }
 
 // "Enabled" in [AssetBroker] of @p path, nullopt if it isn't there
 static std::optional<bool> ReadEnabled(const std::filesystem::path &path) noexcept
 {
-    std::error_code ec;
+    std::optional<bool> enabled;
 
-    if (path.empty() || !std::filesystem::is_regular_file(path, ec))
-        return std::nullopt;
+    CZConfigFile::Read(path, [&enabled](std::string_view group, std::string_view key, const std::string &value) {
+        if (group == "AssetBroker" && key == "Enabled")
+            enabled = value != "false" && value != "0";
+    });
 
-    const auto ini { XDGINI::LoadFile(path) };
-
-    if (!ini)
-        return std::nullopt;
-
-    const auto group { ini->find("AssetBroker") };
-
-    if (group == ini->end())
-        return std::nullopt;
-
-    const auto value { group->second.find("Enabled") };
-
-    if (value == group->second.end())
-        return std::nullopt;
-
-    return !(value->second == "false" || value->second == "0");
+    return enabled;
 }
 
 static bool WriteEnabled(const std::filesystem::path &path, bool enabled) noexcept
 {
-    if (path.empty())
-        return false;
-
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-
-    // Written aside and renamed: never half written
-    const std::filesystem::path tmp { path.string() + ".tmp" };
-
-    {
-        std::ofstream out { tmp, std::ios::trunc };
-
-        if (!out)
-            return false;
-
-        out << "[AssetBroker]\nEnabled=" << (enabled ? "true" : "false") << '\n';
-
-        if (!out.flush())
-            return false;
-    }
-
-    std::filesystem::rename(tmp, path, ec);
-    return !ec;
+    return !path.empty() && CZFileUtils::Write(path, std::string("[AssetBroker]\nEnabled=") + CZConfigFile::Text(enabled) + '\n');
 }
 
 bool ABCore::Enabled() noexcept

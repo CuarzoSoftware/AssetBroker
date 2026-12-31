@@ -276,39 +276,25 @@ static bool EdgeShadow(const ABGenKey &key, SkColorType colorType, SkBitmap &out
 
 /* ------------------------------------------ Windows ---------------------------------------- */
 
-static bool WindowShadow(const ABGenKey &key, SkColorType colorType, SkBitmap &out)
+SkIRect ABGenerators::WindowShadow::margins() const noexcept
 {
-    if (!Ints(key, 12))
-        return false;
+    // An offset moves it towards that side, leaving less room on the opposite one
+    return SkIRect::MakeLTRB(std::max(0, radius - offset.x()), std::max(0, radius - offset.y()),
+                             std::max(0, radius + offset.x()), std::max(0, radius + offset.y()));
+}
 
-    const Int32 width { static_cast<Int32>(std::clamp<Int64>(key.ints[0], 0, MaxSize)) };
-    const Int32 height { static_cast<Int32>(std::clamp<Int64>(key.ints[1], 0, MaxSize)) };
-    const Int32 scale { Scale(key.ints[2]) };
-    const Int32 radius { static_cast<Int32>(std::clamp<Int64>(key.ints[3], 0, 512)) };
-    const Int32 offsetX { static_cast<Int32>(std::clamp<Int64>(key.ints[4], -512, 512)) };
-    const Int32 offsetY { static_cast<Int32>(std::clamp<Int64>(key.ints[5], -512, 512)) };
-    const Int32 rTL { static_cast<Int32>(std::clamp<Int64>(key.ints[6], 0, MaxSize)) };
-    const Int32 rTR { static_cast<Int32>(std::clamp<Int64>(key.ints[7], 0, MaxSize)) };
-    const Int32 rBR { static_cast<Int32>(std::clamp<Int64>(key.ints[8], 0, MaxSize)) };
-    const Int32 rBL { static_cast<Int32>(std::clamp<Int64>(key.ints[9], 0, MaxSize)) };
-    const bool dark { key.ints[10] != 0 };
-    const bool highlight { key.ints[11] != 0 };
+void ABGenerators::DrawWindowShadow(SkCanvas &canvas, SkISize size, const WindowShadow &shadow) noexcept
+{
+    const Int32 rTL { std::max(0, shadow.corners.fTL) };
+    const Int32 rTR { std::max(0, shadow.corners.fTR) };
+    const Int32 rBR { std::max(0, shadow.corners.fBR) };
+    const Int32 rBL { std::max(0, shadow.corners.fBL) };
+    const Float32 sigma { Float32(shadow.radius) / 3.f };
+    const SkIRect m { shadow.margins() };
 
-    if (width <= 0 || height <= 0 || radius <= 0)
-        return false;
+    canvas.clear(SK_ColorTRANSPARENT);
 
-    // Its margins: an offset moves it towards that side, leaving less room on the opposite one
-    const SkIRect m { SkIRect::MakeLTRB(std::max(0, radius - offsetX), std::max(0, radius - offsetY),
-                                        std::max(0, radius + offsetX), std::max(0, radius + offsetY)) };
-
-    if (!Alloc(out, Int64(m.fLeft + width + m.fRight) * scale, Int64(m.fTop + height + m.fBottom) * scale, colorType))
-        return false;
-
-    SkCanvas c { out };
-    c.clear(SK_ColorTRANSPARENT);
-    c.scale(scale, scale);
-
-    const SkRect rect { SkRect::MakeXYWH(m.fLeft, m.fTop, width, height) };
+    const SkRect rect { SkRect::MakeXYWH(m.fLeft, m.fTop, size.width(), size.height()) };
     SkVector radii[4] {
         { Float32(rTL), Float32(rTL) }, // upper-left
         { Float32(rTR), Float32(rTR) }, // upper-right
@@ -322,8 +308,8 @@ static bool WindowShadow(const ABGenKey &key, SkColorType colorType, SkBitmap &o
     SkPaint paint;
     paint.setAntiAlias(true);
     paint.setBlendMode(SkBlendMode::kSrc);
-    paint.setImageFilter(SkImageFilters::DropShadowOnly(offsetX, offsetY, Float32(radius)/3.f, Float32(radius)/3.f, 0x69000000, nullptr));
-    c.drawRRect(rrect, paint);
+    paint.setImageFilter(SkImageFilters::DropShadowOnly(shadow.offset.x(), shadow.offset.y(), sigma, sigma, 0x69000000, nullptr));
+    canvas.drawRRect(rrect, paint);
 
     /* Border */
     paint.setImageFilter(nullptr);
@@ -331,29 +317,29 @@ static bool WindowShadow(const ABGenKey &key, SkColorType colorType, SkBitmap &o
     paint.setStroke(true);
     paint.setBlendMode(SkBlendMode::kSrcOver);
 
-    if (dark)
+    if (shadow.dark)
     {
         // A faint light line at the edge (its outer half survives the clear below) and a dark one
         // right outside it
         paint.setColor(0x40FFFFFF);
-        c.drawRRect(rrect, paint);
+        canvas.drawRRect(rrect, paint);
         SkRRect outer;
         rrect.outset(1.f, 1.f, &outer);
         paint.setColor(0x99000000);
-        c.drawRRect(outer, paint);
+        canvas.drawRRect(outer, paint);
     }
     else
     {
         paint.setColor(0x33000000);
-        c.drawRRect(rrect, paint);
+        canvas.drawRRect(rrect, paint);
     }
 
     /* Clear center (and the inner half of the border) */
     paint.setStroke(false);
     paint.setBlendMode(SkBlendMode::kClear);
-    c.drawRRect(rrect, paint);
+    canvas.drawRRect(rrect, paint);
 
-    if (highlight)
+    if (shadow.highlight)
     {
         /* White top border */
         paint.setStrokeWidth(0.25f);
@@ -367,41 +353,72 @@ static bool WindowShadow(const ABGenKey &key, SkColorType colorType, SkBitmap &o
         SkScalar gPos[2] { 0.f, 1.f };
         paint.setShader(SkGradientShader::MakeLinear(gPoints, gColors, gPos, 2, SkTileMode::kClamp));
 
-        c.save();
+        canvas.save();
         // Only along the straight top edge: on the corners' curves the thin stroke rasterizes as a
-        // light smear inside the window (on the CPU, see ABGenerators; keep both in sync)
-        c.clipRect(SkRect(rect.fLeft + rTL, rect.fTop - 1, rect.fRight - rTR, rect.fTop + topEdge));
+        // light smear inside the window (on the CPU)
+        canvas.clipRect(SkRect(rect.fLeft + rTL, rect.fTop - 1, rect.fRight - rTR, rect.fTop + topEdge));
         SkRRect inner { rrect };
         inner.inset(0.5f, 0.5f);
-        c.drawRRect(inner, paint);
-        c.restore();
+        canvas.drawRRect(inner, paint);
+        canvas.restore();
     }
+}
 
+void ABGenerators::DrawWindowCornerMask(SkCanvas &canvas, Int32 radius, bool left, bool top) noexcept
+{
+    canvas.clear(SK_ColorTRANSPARENT);
+
+    // The content is kept inside the disk, the square corner outside is cut
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setColor(SK_ColorBLACK);
+    canvas.drawCircle(SkPoint::Make(left ? radius : 0, top ? radius : 0), radius, paint);
+}
+
+static bool DrawShadowKey(const ABGenKey &key, SkColorType colorType, SkBitmap &out)
+{
+    if (!Ints(key, 12))
+        return false;
+
+    const auto value { [&key](size_t i, Int64 min, Int64 max){ return static_cast<Int32>(std::clamp<Int64>(key.ints[i], min, max)); } };
+    const SkISize size { value(0, 0, MaxSize), value(1, 0, MaxSize) };
+    const Int32 scale { Scale(key.ints[2]) };
+
+    ABGenerators::WindowShadow shadow;
+    shadow.radius = value(3, 0, 512);
+    shadow.offset = { value(4, -512, 512), value(5, -512, 512) };
+    shadow.corners = { value(6, 0, MaxSize), value(7, 0, MaxSize), value(8, 0, MaxSize), value(9, 0, MaxSize) };
+    shadow.dark = key.ints[10] != 0;
+    shadow.highlight = key.ints[11] != 0;
+
+    if (size.isEmpty() || shadow.radius <= 0)
+        return false;
+
+    const SkIRect m { shadow.margins() };
+
+    if (!Alloc(out, Int64(m.fLeft + size.width() + m.fRight) * scale, Int64(m.fTop + size.height() + m.fBottom) * scale, colorType))
+        return false;
+
+    SkCanvas c { out };
+    c.scale(scale, scale); // The blur too
+    ABGenerators::DrawWindowShadow(c, size, shadow);
     return true;
 }
 
-static bool WindowCornerMask(const ABGenKey &key, SkColorType colorType, SkBitmap &out)
+static bool DrawCornerMaskKey(const ABGenKey &key, SkColorType colorType, SkBitmap &out)
 {
     if (!Ints(key, 4))
         return false;
 
     const Int32 radius { static_cast<Int32>(std::clamp<Int64>(key.ints[0], 0, MaxSize)) };
     const Int32 scale { Scale(key.ints[1]) };
-    const bool left { key.ints[2] != 0 };
-    const bool top { key.ints[3] != 0 };
 
     if (radius <= 0 || !Alloc(out, Int64(radius) * scale, Int64(radius) * scale, colorType))
         return false;
 
     SkCanvas c { out };
-    c.clear(SK_ColorTRANSPARENT);
     c.scale(scale, scale);
-
-    // The content is kept inside the disk, the square corner outside is cut
-    SkPaint paint;
-    paint.setAntiAlias(true);
-    paint.setColor(SK_ColorBLACK);
-    c.drawCircle(SkPoint::Make(left ? radius : 0, top ? radius : 0), radius, paint);
+    ABGenerators::DrawWindowCornerMask(c, radius, key.ints[2] != 0, key.ints[3] != 0);
     return true;
 }
 
@@ -610,8 +627,8 @@ ABGenerators::Func ABGenerators::Find(std::string_view name) noexcept
         { AKRoundLine3Patch,       RoundLine3Patch },
         { AKScrollRail3Patch,      ScrollRail3Patch },
         { AKEdgeShadow,            EdgeShadow },
-        { AKWindowShadow,          WindowShadow },
-        { AKWindowCornerMask,      WindowCornerMask },
+        { AKWindowShadow,          DrawShadowKey },
+        { AKWindowCornerMask,      DrawCornerMaskKey },
         { Glyph,                   ::Glyph },
         { Picture,                 ::Picture },
     };

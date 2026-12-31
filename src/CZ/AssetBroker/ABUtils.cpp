@@ -274,18 +274,11 @@ bool ABUtils::AppIconPicked(XDGKit &kit, const std::string &appId) noexcept
         return false;
 
     // The installed one: the first after the user's copy (like XDGKit::desktopEntry())
-    std::vector<fs::path> dirs;
-
-    if (const char *dataHome { getenv("XDG_DATA_HOME") }; dataHome && dataHome[0] == '/')
-        dirs.emplace_back(fs::path(dataHome) / "applications");
-    else if (!kit.homeDir().empty())
-        dirs.emplace_back(kit.homeDir() / ".local/share/applications");
-
-    for (const auto &dir : kit.dataDirs())
-        dirs.emplace_back(dir / "applications");
-
-    for (const auto &dir : dirs)
+    for (const auto &dir : kit.applicationDirs())
     {
+        if (dir == own)
+            continue;
+
         std::error_code ec;
         const fs::path file { dir / (entry->id + ".desktop") };
 

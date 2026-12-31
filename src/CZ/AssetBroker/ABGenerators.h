@@ -3,9 +3,13 @@
 
 #include <CZ/AssetBroker/ABGenKey.h>
 #include <CZ/skia/core/SkBitmap.h>
+#include <CZ/skia/core/SkPoint.h>
+#include <CZ/skia/core/SkRect.h>
 #include <CZ/skia/core/SkRefCnt.h>
+#include <CZ/Core/CZBorderRadius.h>
 #include <string_view>
 
+class SkCanvas;
 namespace skia::textlayout { class FontCollection; }
 
 /**
@@ -66,6 +70,30 @@ namespace CZ::ABGenerators
      * BL), dark (0/1), highlight (0/1). The image is the window plus the shadow's margins.
      */
     inline constexpr const char *AKWindowShadow         { "ak.windowshadow@1" };
+
+    /** @brief How the shadow and hairline border of a window look, see DrawWindowShadow(). */
+    struct WindowShadow
+    {
+        Int32 radius { 0 };         ///< Blur radius
+        SkIPoint offset { 0, 0 };   ///< Of the shadow, from the window
+        CZBorderRadius corners {};  ///< The window's
+        bool dark { false };        ///< A darker border with a faint light line inside
+        bool highlight { false };   ///< A white line at the top edge
+
+        /// The room it takes around the window (left, top, right, bottom)
+        SkIRect margins() const noexcept;
+    };
+
+    /**
+     * @brief Draws what the AKWindowShadow generator does, on any canvas (a GPU one too): cleared
+     *        first, with the window of @p size after the margins. In logical pixels.
+     *
+     * A change here needs a new name for the generator too.
+     */
+    void DrawWindowShadow(SkCanvas &canvas, SkISize size, const WindowShadow &shadow) noexcept;
+
+    /** @brief Draws what the AKWindowCornerMask generator does, on any canvas (see DrawWindowShadow()). */
+    void DrawWindowCornerMask(SkCanvas &canvas, Int32 radius, bool left, bool top) noexcept;
 
     /// The mask (DstIn) that rounds a window's corner: a quarter disk. ints: radius, scale, left (0/1), top (0/1).
     inline constexpr const char *AKWindowCornerMask     { "ak.windowcornermask@1" };
